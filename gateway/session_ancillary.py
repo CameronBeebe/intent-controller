@@ -546,6 +546,7 @@ def control_snapshot(authority, ref):
         pending = (state or {}).get('pending_proposal') or {}
         proposal = pending.get('proposal') or {}
         interpretation = (state or {}).get('interpretation') or {}
+        ctrl = (state or {}).get('control') or {}
         intent = {'revision': state['revision'] if state else 0,
                   'decision': state['decision'] if state else 'PENDING',
                   'outcome': state['fields']['outcome'] if state else '',
@@ -562,6 +563,14 @@ def control_snapshot(authority, ref):
                   'validation': interpretation.get('decision', 'UNASSESSED'),
                   **confidence_projection(state),
                   'current_request': ((state or {}).get('immediate_request') or {}).get('text', ''),
+                  'fields': dict(state['fields']) if state else {},
+                  'origins': dict(state['origins']) if state else {},
+                  'pins': list(state['pins']) if state else [],
+                  'stagnation_integral': int(ctrl.get('stagnation_integral', 0)),
+                  'progress_derivative': int(ctrl.get('progress_derivative', 0)),
+                  'oscillation_count': int(ctrl.get('oscillation_count', 0)),
+                  'error_signals': list(ctrl.get('error_signals') or []),
+                  'coherence_status': str(ctrl.get('coherence_status', 'unknown')),
                   'subgoals': state.get('subgoals', []) if state else [],
                   'trajectory': state.get('trajectory', []) if state else []}
     revision = _snapshot_revision(goal, loop, heartbeat)

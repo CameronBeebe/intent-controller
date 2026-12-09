@@ -1004,10 +1004,20 @@ export interface IntentSnapshot {
   validation?: string
   fidelity_probabilities?: Record<string, number>
   visual_confidence?: number | null
+  frechet_lower?: number | null
+  frechet_upper?: number | null
   fidelity_revision?: number | null
   fidelity_phase?: string
   fidelity_target?: string
   current_request?: string
+  fields?: Record<string, string>
+  origins?: Record<string, string>
+  pins?: string[]
+  stagnation_integral?: number
+  progress_derivative?: number
+  oscillation_count?: number
+  error_signals?: string[]
+  coherence_status?: string
   subgoals?: IntentSubgoal[]
   trajectory?: IntentTrajectoryEvent[]
 }
@@ -1099,10 +1109,12 @@ export interface SessionControlParams {
   action: string
   args?: SessionControlArgs | null
 }
-/** ``subgoal.add`` reads ``text``; ``subgoal.remove`` reads the 1-based ``index``. */
+/** ``subgoal.add`` reads ``text``; ``subgoal.remove`` reads the 1-based ``index``; ``intent.*`` reads ``field``, ``text``, or ``revision``. */
 export interface SessionControlArgs {
   text?: string | null
   index?: number | null
+  field?: string | null
+  revision?: number | null
 }
 export interface SessionControlResult {
   control: SessionControlSnapshot

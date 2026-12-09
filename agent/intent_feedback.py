@@ -77,13 +77,14 @@ def packet(state, messages):
     return '\n'.join(lines)
 
 
-def delta_packet(state, delta, freshness, status):
+def delta_packet(state, delta, freshness, status, *, stagnation_threshold=None):
     last = state.get('last_judgment') or {}
     probabilities = ' '.join(f'p({k})={a["noul"]:.2f}' for k, a in (last.get('answers') or {}).items()
-                             if k in ('incomplete', 'actionable', 'blocked', 'waiting'))
+                             if k in ('evidence', 'complete', 'incomplete', 'actionable', 'blocked', 'waiting'))
     if not probabilities:
         probabilities = 'p=unavailable'
     from agent.intent_attractor import THRESHOLDS
+    from agent.intent_control_law import DEFAULT_STAGNATION_THRESHOLD
     answers = last.get('answers') or {}
     warnings = [k for k in ('coverage', 'consistent')
                 if answers.get(k, {}).get('noul', 1) <= THRESHOLDS['low']]
@@ -91,18 +92,35 @@ def delta_packet(state, delta, freshness, status):
         warnings.append('unsupported')
     if last.get('revision') != state['revision'] or last.get('round') != state.get('tool_rounds', 0):
         warnings = []
+    ctrl = state.get('control') or {}
+    gaps = ctrl.get('error_signals') or []
+    stagnation = int(ctrl.get('stagnation_integral', 0))
+    osc = int(ctrl.get('oscillation_count', 0))
+    deriv = int(ctrl.get('progress_derivative', 0))
+    trend = 'converging' if deriv > 0 else ('diverging' if deriv < 0 else 'flat')
+    raw_threshold = (stagnation_threshold if stagnation_threshold is not None
+                     else settings().get('stagnation_threshold', DEFAULT_STAGNATION_THRESHOLD))
+    threshold = max(1, int(raw_threshold))
+    shift_note = (
+        f'; SHIFT_APPROACH: progress stalled (I={stagnation}, osc={osc}) — change approach or verify assumptions before repeating'
+        if (stagnation >= threshold or osc >= 2) and (status or state['decision']) == 'CONTINUE_NOW' else ''
+    )
     return (f'[Intent feedback r{state["revision"]} n{state.get("tool_rounds", 0)}] '
             'Aim remains the target; act on fresh gaps with available authorized levers. '
             f'{status or state["decision"]}; {freshness} '
             f'(r{last.get("revision", "?")}/n{last.get("round", "?")}); {probabilities}; '
+            f'trend={trend} I={stagnation}; '
             f'J={state["assessments_used"]}/{("unlimited" if settings().get("max_assessments") is None else settings()["max_assessments"])}'
+            + ('; gaps=' + ','.join(gaps) if gaps else '')
             + ('; fidelity warning=' + ','.join(warnings) if warnings else '')
+            + shift_note
             + ('; delta=' + bounded(delta, 160)['text'] if delta else ''))
 
 
-def select_delivery(state, record):
-    """Fixed v1 rules, not calibrated: categorical novelty, never score jitter."""
+def select_delivery(state, record, *, stagnation_threshold=None):
+    """Categorical novelty plus integral stagnation escalation; never raw score jitter."""
     from agent.intent_attractor import THRESHOLDS
+    from agent.intent_control_law import DEFAULT_STAGNATION_THRESHOLD
     if record.get('decision') in ('STALE', 'INTERRUPTED'):
         return {'delivered': False, 'reason': record['decision'].lower(), 'signals': []}
     if (record['revision'] != state['revision']
@@ -116,6 +134,15 @@ def select_delivery(state, record):
         signals.append('unsupported')
     if record.get('decision') in ('CONTINUE_NOW', 'WAIT_FOR_EVENT', 'BLOCKED', 'DONE'):
         signals.append(record['decision'])
+    ctrl = state.get('control') or {}
+    raw_threshold = (stagnation_threshold if stagnation_threshold is not None
+                     else settings().get('stagnation_threshold', DEFAULT_STAGNATION_THRESHOLD))
+    threshold = max(1, int(raw_threshold))
+    stalled = (record.get('decision') == 'CONTINUE_NOW'
+               and (int(ctrl.get('stagnation_integral', 0)) >= threshold
+                    or int(ctrl.get('oscillation_count', 0)) >= 2))
+    if stalled:
+        signals.append('SHIFT_APPROACH')
     if record.get('status') == 'unavailable':
         return {'delivered': False, 'reason': 'judge_unavailable', 'signals': []}
     signature = {'revision': state['revision'], 'signals': signals}
@@ -125,8 +152,9 @@ def select_delivery(state, record):
         reason = 'redundant'
     else:
         state['last_delivered_signal'] = signature
-        reason = 'strong_new_signal'
-    return {'delivered': reason == 'strong_new_signal', 'reason': reason, 'signals': signals}
+        reason = 'stagnation_escalation' if stalled else 'strong_new_signal'
+    return {'delivered': reason in ('strong_new_signal', 'stagnation_escalation'),
+            'reason': reason, 'signals': signals}
 
 
 def deliver(agent, messages, state, *, kind, delta='', freshness='unavailable', status=None, advice=False):

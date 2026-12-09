@@ -1201,7 +1201,7 @@ class GatewayBusySessionMixin:
         "topic", "whoami", "platforms", "stop", "reasoning", "memory", "skills", "fast",
         "approvals", "model", "personality", "suggestions", "save", "retry",
         "sethome", "compress", "usage", "billing", "insights", "reload",
-        "bundles", "debug", "title", "resume", "branch", "rollback", "diff", "goal",
+        "bundles", "debug", "title", "resume", "branch", "rollback", "diff", "goal", "intent",
         "loop", "refine", "review", "voice", "curator",
     )
 
@@ -1239,7 +1239,7 @@ class GatewayBusySessionMixin:
 
     # busy_handler key (hermes_cli/commands.py CommandDef) → mid-run variant ``_busy_<key>_command``.
     _BUSY_SPECIAL_HANDLERS: dict[str, str] = {
-        k: f"_busy_{k}_command" for k in ("start", "stop", "new", "queue", "steer", "goal", "loop", "moa")
+        k: f"_busy_{k}_command" for k in ("start", "stop", "new", "queue", "steer", "goal", "intent", "loop", "moa")
     }
 
     async def _dispatch_busy_slash_command(self, event: MessageEvent, cmd_def, quick_key: str, source):
@@ -1534,6 +1534,11 @@ class GatewayBusySessionMixin:
             return False, None
         await self._queue_command_turn(session_key, event, event, adapter, stop_epoch=epoch)
         return True, None
+
+    async def _busy_intent_command(self, event: MessageEvent, quick_key: str, source):
+        # Intent inspect/edit/pin/pause/resume/revert are revision-fenced and safe mid-run.
+        await _busy_accepted()
+        return await self._handle_intent_command(event)
 
     async def _busy_goal_command(self, event: MessageEvent, quick_key: str, source):
         # Control verbs are safe mid-run (state only); setting new goal text is rejected so we don't

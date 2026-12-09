@@ -83,7 +83,10 @@ def test_unlimited_refreshes_past_four_rounds_and_final(harness, explicit_null):
         packet = wire['messages'][-1]['content']
         assert 'fresh' in packet and 'stale' not in packet
         assert '/unlimited' in packet and '/4' not in packet and len(packet) < 480
-    assert all(w['messages'][-1]['role'] == 'tool' for w in wires[2:6])
+    # Round 2 stays silent; Round 3 escalates SHIFT_APPROACH once on sustained stall; Rounds 4-5 stay silent.
+    assert wires[2]['messages'][-1]['role'] == 'tool'
+    assert 'SHIFT_APPROACH' in wires[3]['messages'][-1]['content']
+    assert all(w['messages'][-1]['role'] == 'tool' for w in wires[4:6])
     assert DEFAULT_CONFIG['agent']['intent_attractor']['max_assessments'] is None
 
 

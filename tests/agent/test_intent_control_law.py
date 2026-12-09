@@ -1,0 +1,282 @@
+"""Mathematical, control-theoretic, concurrency, and evidence-budgeting invariants."""
+from __future__ import annotations
+
+import copy
+import json
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from agent.intent_attractor import IntentStore, decide, empty_state, real_sources_with_total
+from agent.intent_attractor_updates import IntentUpdate, apply_update
+from agent.intent_control_law import (
+    budget_evidence,
+    decide_control_mode,
+    fidelity_bounds,
+    update_control_dynamics,
+)
+from agent.intent_feedback import delta_packet, select_delivery
+from tests.agent.test_intent_attractor import harness as _harness
+from tests.agent.test_intent_protocol import PROPOSAL, call, declaration
+from tests.agent.test_run_agent import _mock_response
+
+harness = _harness
+
+
+def _answers(**overrides):
+    base = {
+        'coverage': {'noul': 0.95},
+        'consistent': {'noul': 0.95},
+        'unsupported': {'noul': 0.05},
+        'evidence': {'noul': 0.95},
+        'complete': {'noul': 0.05},
+        'incomplete': {'noul': 0.05},
+        'actionable': {'noul': 0.05},
+        'blocked': {'noul': 0.05},
+        'waiting': {'noul': 0.05},
+    }
+    for k, v in overrides.items():
+        base[k] = {'noul': v}
+    return base
+
+
+def test_uniform_evidential_gate_blocks_wait_and_blocked_without_evidence():
+    # Old decide() returned WAIT_FOR_EVENT / BLOCKED even when p(evidence) == 0.0!
+    wait_no_ev = decide_control_mode(_answers(evidence=0.0, waiting=0.99))
+    assert wait_no_ev['decision'] == 'UNCERTAIN'
+    assert wait_no_ev['reason'] == 'insufficient_evidence'
+
+    blocked_no_ev = decide_control_mode(_answers(evidence=0.1, blocked=0.99))
+    assert blocked_no_ev['decision'] == 'UNCERTAIN'
+    assert blocked_no_ev['reason'] == 'insufficient_evidence'
+
+    # With sufficient evidence, both still fire cleanly.
+    assert decide(_answers(evidence=0.95, waiting=0.95)) == 'WAIT_FOR_EVENT'
+    assert decide(_answers(evidence=0.95, blocked=0.95)) == 'BLOCKED'
+
+
+def test_logical_contradictions_are_flagged_incoherent():
+    # Complementary contradiction: complete=0.90 AND incomplete=0.90 (sum=1.80)
+    contra = decide_control_mode(_answers(evidence=0.95, complete=0.90, incomplete=0.90))
+    assert contra['decision'] == 'UNCERTAIN'
+    assert contra['coherent'] is False
+    assert contra['reason'] == 'contradictory_completion'
+
+    # Mutually exclusive mode conflict: waiting=0.92 AND complete=0.95
+    conflict = decide_control_mode(_answers(evidence=0.95, waiting=0.92, complete=0.95, incomplete=0.05))
+    assert conflict['decision'] == 'UNCERTAIN'
+    assert conflict['coherent'] is False
+    assert conflict['reason'] == 'contradictory_modes'
+    assert set(conflict['conflicting_modes']) == {'WAIT_FOR_EVENT', 'DONE'}
+
+    # Wait + Blocked conflict
+    wb = decide_control_mode(_answers(evidence=0.95, waiting=0.90, blocked=0.90))
+    assert wb['decision'] == 'UNCERTAIN'
+    assert wb['coherent'] is False
+
+
+def test_continue_now_dominance_margin_avoids_brittle_deadzone():
+    # Old decide() failed CONTINUE_NOW at blocked=0.25 even with incomplete=0.95, actionable=0.95.
+    res = decide_control_mode(_answers(evidence=0.92, incomplete=0.95, actionable=0.95, blocked=0.25, waiting=0.05))
+    assert res['decision'] == 'CONTINUE_NOW'
+    assert res['coherent'] is True
+
+    # Genuine ambiguity (blocked=0.45, incomplete=0.80 -> margin 0.35 < 0.40) stays UNCERTAIN.
+    amb = decide_control_mode(_answers(evidence=0.92, incomplete=0.80, actionable=0.80, blocked=0.45, waiting=0.05))
+    assert amb['decision'] == 'UNCERTAIN'
+
+
+def test_frechet_hoeffding_fidelity_bounds_invariants():
+    b = fidelity_bounds({'coverage': {'noul': 0.6}, 'consistent': {'noul': 0.6}, 'unsupported': {'noul': 0.4}})
+    assert b['valid'] is True
+    # Old min() reported 0.60 (Fréchet upper bound) despite all three being 0.60!
+    assert b['frechet_upper'] == pytest.approx(0.60)
+    assert b['frechet_lower'] == pytest.approx(0.0)
+    assert b['joint'] == pytest.approx(0.6 * 0.6 * 0.6)
+    assert b['frechet_lower'] <= b['joint'] <= b['frechet_upper']
+
+    # Invalid / NaN values return valid=False
+    bad = fidelity_bounds({'coverage': {'noul': float('nan')}, 'consistent': {'noul': 0.9}, 'unsupported': {'noul': 0.1}})
+    assert bad['valid'] is False
+    assert bad['joint'] is None
+
+
+def test_stagnation_integral_escalates_shift_approach_and_resets_on_convergence():
+    state = empty_state()
+    state['revision'] = 1
+    state['tool_rounds'] = 1
+    rec1 = {'revision': 1, 'round': 1, 'status': 'available', 'decision': 'CONTINUE_NOW',
+            'coherence': {'coherent': True, 'reason': 'dominant_mode'},
+            'answers': _answers(incomplete=0.95, actionable=0.95)}
+    dyn1 = update_control_dynamics(state, rec1, tool_fingerprint='fp-aaa', stagnation_threshold=2)
+    assert dyn1['stagnation_integral'] == 1
+    assert dyn1['escalate'] is False
+    d1 = select_delivery(state, rec1)
+    assert d1['delivered'] is True and d1['reason'] == 'strong_new_signal'
+
+    # Round 2: same error & identical tool fingerprint -> integral reaches 2 -> SHIFT_APPROACH!
+    state['tool_rounds'] = 2
+    rec2 = {**rec1, 'round': 2}
+    dyn2 = update_control_dynamics(state, rec2, tool_fingerprint='fp-aaa', stagnation_threshold=2)
+    assert dyn2['stagnation_integral'] == 2
+    assert dyn2['escalate'] is True
+    d2 = select_delivery(state, rec2, stagnation_threshold=2)
+    assert d2['delivered'] is True
+    assert d2['reason'] == 'stagnation_escalation'
+    assert 'SHIFT_APPROACH' in d2['signals']
+
+    # Delta packet includes explicit gaps, trend, and SHIFT_APPROACH guidance.
+    state['last_judgment'] = {'revision': 1, 'round': 2, 'answers': rec2['answers']}
+    text = delta_packet(state, 'terminal: exit=1', 'fresh', 'CONTINUE_NOW', stagnation_threshold=2)
+    assert 'SHIFT_APPROACH' in text and 'gaps=incomplete' in text and 'I=2' in text
+
+    # Round 3: still stalled with same signature -> stays silent (anti-spam).
+    state['tool_rounds'] = 3
+    rec3 = {**rec1, 'round': 3}
+    update_control_dynamics(state, rec3, tool_fingerprint='fp-aaa', stagnation_threshold=2)
+    d3 = select_delivery(state, rec3, stagnation_threshold=2)
+    assert d3['delivered'] is False and d3['reason'] == 'redundant'
+
+    # Convergence (DONE) resets stagnation_integral and oscillation_count to 0.
+    state['tool_rounds'] = 4
+    rec_done = {'revision': 1, 'round': 4, 'status': 'available', 'decision': 'DONE',
+                'coherence': {'coherent': True, 'reason': 'dominant_mode'},
+                'answers': _answers(complete=0.98, incomplete=0.02)}
+    dyn_done = update_control_dynamics(state, rec_done, tool_fingerprint='fp-bbb')
+    assert dyn_done['stagnation_integral'] == 0
+    assert dyn_done['progress_derivative'] == 1
+
+
+def test_budget_evidence_preserves_structured_json_and_fidelity_context():
+    huge = {
+        'intent': {'outcome': 'Fix parser', 'verification': 'Run pytest', 'constraints': '', 'boundaries': '', 'questions': ''},
+        'declared_transition': 'finish',
+        'fidelity_context': {
+            'original_user_expressions': [{'anchor': f'u{i}', 'text': 'requirement ' + ('a' * 2000)} for i in range(8)],
+            'proposed_extracted_specification': {'outcome': 'Fix parser'},
+            'authoritative_user_edits': {'boundaries': 'No network'},
+            'immediate_turn_request': {'anchor': 'u7', 'text': 'Finish now'},
+            'update_type': 'refinement',
+        },
+        'tool_results': [{'call': 'terminal', 'text': 'log ' + ('b' * 2000)} for _ in range(6)],
+        'candidate': 'summary ' + ('c' * 3000),
+        'instructions': 'system ' + ('d' * 2000),
+        'budget': {'continuations': 0, 'max_continuations': 2},
+    }
+    assert len(json.dumps(huge).encode()) > 22000
+    trimmed = budget_evidence(huge, max_bytes=22000)
+    assert len(json.dumps(trimmed, ensure_ascii=False).encode()) <= 22000
+    assert 'fidelity_context' in trimmed
+    assert 'intent' in trimmed
+    assert trimmed['declared_transition'] == 'finish'
+    assert trimmed['fidelity_context']['authoritative_user_edits'] == {'boundaries': 'No network'}
+    assert 'budget_trimmed' in trimmed
+
+
+def test_same_revision_cas_prevents_silent_lost_updates(harness):
+    store1 = IntentStore(harness.agent._session_db, 'cas-race')
+    store2 = IntentStore(harness.agent._session_db, 'cas-race')
+    initial = empty_state()
+    initial['revision'] = 1
+    store1.save(initial)
+
+    s1 = store1.read()
+    s2 = store2.read()
+    assert s1 is not None and s2 is not None
+
+    s1['assessments_used'] = 1
+    assert store1.save(s1, expected_revision=1) is True
+
+    # Writer 2 read the pre-mutation snapshot at the SAME revision 1: must NOT silently clobber!
+    s2['tool_rounds'] = 1
+    assert store2.save(s2, expected_revision=1) is False
+
+    latest = store1.read()
+    assert latest is not None
+    assert latest['assessments_used'] == 1
+    assert latest.get('tool_rounds', 0) == 0
+
+
+def test_actor_cannot_reset_budgets_via_same_source_replacement():
+    prev = empty_state()
+    prev.update(revision=1, continuations=2, assessments_used=5,
+                sources=[{'anchor': 'u1', 'text': 'Build widget'}])
+    prev['fields']['outcome'] = 'Build widget'
+
+    # Same user source anchor -> replacement MUST NOT reset continuations/assessments_used.
+    same_src = apply_update(
+        prev,
+        [{'anchor': 'u1', 'text': 'Build widget'}],
+        IntentUpdate('replacement', {
+            'outcome': 'Build widget differently', 'verification': '', 'constraints': '',
+            'boundaries': '', 'questions': '',
+        }),
+    )
+    assert same_src['continuations'] == 2
+    assert same_src['assessments_used'] == 5
+
+    # Genuinely new user source + new outcome -> resets budgets cleanly.
+    new_src = apply_update(
+        prev,
+        [{'anchor': 'u1', 'text': 'Build widget'}, {'anchor': 'u2', 'text': 'Switch to parser'}],
+        IntentUpdate('replacement', {
+            'outcome': 'Build parser', 'verification': '', 'constraints': '',
+            'boundaries': '', 'questions': '',
+        }),
+    )
+    assert new_src['continuations'] == 0
+    assert new_src['assessments_used'] == 0
+
+
+def test_omitted_sources_reports_true_count_beyond_eight():
+    msgs = [{'role': 'user', 'content': f'turn {i}', 'message_uid': f'u{i}'} for i in range(12)]
+    sliced, total = real_sources_with_total(msgs)
+    assert len(sliced) == 8
+    assert total == 12
+    assert total - len(sliced) == 4
+
+
+def test_explicit_auxiliary_judge_provider_without_silent_fallback(harness, monkeypatch):
+    from agent.intent_attractor_judge import assess
+    from agent.intent_attractor import questions
+
+    # Missing TypeSafe key must NEVER silently fall back to auxiliary!
+    monkeypatch.delenv('TYPESAFE_API_KEY', raising=False)
+    rec_ts = assess({'intent': {'outcome': 'Check'}}, {'provider': 'typesafe', 'model': 'jev-test'})
+    assert rec_ts['status'] == 'unavailable'
+    assert rec_ts['reason'] == 'missing_key'
+    assert harness.aux.call_count == 0
+
+    # Explicit provider='auxiliary' uses auxiliary_client.call_llm with strict validation.
+    q = questions()
+    probs = {k: 0.95 if k in ('coverage', 'consistent', 'evidence', 'complete') else 0.05 for k in q}
+    aux_mock = MagicMock(return_value=_mock_response(content=json.dumps(probs)))
+    monkeypatch.setattr('agent.auxiliary_client.call_llm', aux_mock)
+
+    rec_aux = assess({'intent': {'outcome': 'Check'}}, {'provider': 'auxiliary', 'model': 'aux-fast'})
+    assert rec_aux['status'] == 'available'
+    assert rec_aux['reason'] == 'auxiliary_structured_judge'
+    assert rec_aux['answers']['complete']['noul'] == pytest.approx(0.95)
+    assert decide(rec_aux['answers']) == 'DONE'
+
+
+def test_initial_blank_outcome_cannot_authorize_actions_or_disarm_controller(harness):
+    h = harness
+    h.agent.client.chat.completions.create.side_effect = [
+        # Attempt 1: try to act with presentation (empty outcome) -> rejected!
+        _mock_response(tool_calls=[
+            declaration(0, mode='create', transition='act', proposal={'update_type': 'presentation', 'fields': {}}),
+            call('terminal', {'command': 'echo nope'}, 'nope'),
+        ]),
+        # Repair: proper replacement with nonblank outcome
+        _mock_response(tool_calls=[declaration(0, mode='create', transition='finish', proposal=PROPOSAL)]),
+        _mock_response(content='Done.'),
+    ]
+    h.probabilities.append({'complete': 0.99})
+    with patch('tools.calls.handle_function_call') as execute:
+        result = h.agent.run_conversation('Implement the fix.')
+    assert not execute.called
+    assert not result['failed']
+    state = IntentStore(h.agent._session_db, h.agent.session_id).read()
+    assert state is not None and state['actor_initialized'] is True
+    assert state['fields']['outcome'] == PROPOSAL['fields']['outcome']

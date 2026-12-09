@@ -817,10 +817,20 @@ class IntentSnapshot(Result):
     validation: str = 'UNASSESSED'
     fidelity_probabilities: dict[str, float] = Field(default_factory=dict)
     visual_confidence: float | None = None
+    frechet_lower: float | None = None
+    frechet_upper: float | None = None
     fidelity_revision: int | None = None
     fidelity_phase: str = ''
     fidelity_target: str = ''
     current_request: str = ''
+    fields: dict[str, str] = Field(default_factory=dict)
+    origins: dict[str, str] = Field(default_factory=dict)
+    pins: list[str] = Field(default_factory=list)
+    stagnation_integral: int = 0
+    progress_derivative: int = 0
+    oscillation_count: int = 0
+    error_signals: list[str] = Field(default_factory=list)
+    coherence_status: str = 'unknown'
     subgoals: list[IntentSubgoal] = Field(default_factory=list)
     trajectory: list[IntentTrajectoryEvent] = Field(default_factory=list)
 
@@ -863,13 +873,22 @@ class SessionControlAction(WireEnum):
     heartbeat_pause = "heartbeat.pause"
     heartbeat_resume = "heartbeat.resume"
     heartbeat_clear = "heartbeat.clear"
+    intent_pause = "intent.pause"
+    intent_resume = "intent.resume"
+    intent_edit = "intent.edit"
+    intent_pin = "intent.pin"
+    intent_unpin = "intent.unpin"
+    intent_revert = "intent.revert"
 
 
 class SessionControlArgs(Params):
-    """``subgoal.add`` reads ``text``; ``subgoal.remove`` reads the 1-based ``index``."""
+    """``subgoal.add`` reads ``text``; ``subgoal.remove`` reads the 1-based ``index``;
+    ``intent.*`` reads ``field``, ``text``, or ``revision``."""
 
     text: str | None = None
     index: int | None = None
+    field: str | None = None
+    revision: int | None = None
 
 
 class SessionControlParams(ProfileParams):

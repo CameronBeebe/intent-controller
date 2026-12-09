@@ -18,6 +18,9 @@ _ACTION_COMMANDS = {
     'loop.pause': ('loop', 'pause'), 'loop.resume': ('loop', 'resume'), 'loop.stop': ('loop', 'stop'),
 }
 _SUBGOAL_ACTIONS = frozenset({'subgoal.add', 'subgoal.remove', 'subgoal.clear'})
+_INTENT_ACTIONS = frozenset({
+    'intent.pause', 'intent.resume', 'intent.edit', 'intent.pin', 'intent.unpin', 'intent.revert',
+})
 # A heartbeat saved before /heartbeat retired into `/loop … --later --forever` keeps its card; its buttons
 # act on that row directly (no typed command names it any more: /loop's controls answer the loop first).
 _HEARTBEAT_ACTIONS = {'heartbeat.pause': 'pause', 'heartbeat.resume': 'resume', 'heartbeat.clear': 'stop'}
@@ -25,14 +28,58 @@ _ENVELOPE = ('type', 'output', 'notice', 'message', 'display')
 
 
 def _validate(action, args):
-    if not isinstance(args, dict) or set(args) - {'text', 'index'}:
+    if not isinstance(args, dict) or set(args) - {'text', 'index', 'field', 'revision'}:
         raise AuthorityRefusal('invalid_params')
     if action == 'subgoal.remove' and (type(args.get('index')) is not int or args['index'] < 1):
         raise AuthorityRefusal('invalid_params')
     if action == 'subgoal.add' and (not isinstance(args.get('text'), str) or not args['text'].strip()):
         raise AuthorityRefusal('invalid_params')
-    if action not in _ACTION_COMMANDS and action not in _SUBGOAL_ACTIONS and action not in _HEARTBEAT_ACTIONS:
+    if action in ('intent.edit', 'intent.pin', 'intent.unpin'):
+        from agent.intent_attractor import FIELDS
+        if not isinstance(args.get('field'), str) or args['field'] not in FIELDS:
+            raise AuthorityRefusal('invalid_params', field='field')
+        if action == 'intent.edit' and (not isinstance(args.get('text'), str) or not args['text'].strip() or len(args['text']) > 1000):
+            raise AuthorityRefusal('invalid_params', field='text')
+    if action == 'intent.revert' and (type(args.get('revision')) is not int or args['revision'] < 0):
+        raise AuthorityRefusal('invalid_params', field='revision')
+    if (action not in _ACTION_COMMANDS and action not in _SUBGOAL_ACTIONS
+            and action not in _HEARTBEAT_ACTIONS and action not in _INTENT_ACTIONS):
         raise AuthorityRefusal('invalid_params')
+
+
+async def _intent(connection, ref, params, action, args):
+    """Revision-fenced intent workspace action for Desktop/Ink/CLI cards."""
+    from pathlib import Path
+    from agent.intent_attractor import IntentStore
+    from gateway.run import _profile_runtime_scope
+    from gateway.session_ancillary import physical_target
+    from gateway.session_busy_controls import authorize
+    from gateway.session_local import authorize_local_source
+    from gateway.session_persistence import authority_persistence
+    from hermes_cli.intent_command import IntentCommandError
+    authority = connection.authority
+    authorize(connection, ref, params, 'session:control')
+    live = authority.sessions[ref.session_id]
+    if authorize_local_source(authority.runner, live.source) is not True:
+        raise AuthorityRefusal('permission_denied')
+    authority._require_admission_open()
+    verb = action.split('.', 1)[1]
+    if verb == 'edit':
+        cmd = f"edit {args['field']} {args['text'].strip()}"
+    elif verb in ('pin', 'unpin'):
+        cmd = f"{verb} {args['field']}"
+    elif verb == 'revert':
+        cmd = f"revert {args['revision']}"
+    else:
+        cmd = verb
+    store = authority_persistence(authority)
+    target = store.lineage.tip(physical_target(authority, ref))
+    with _profile_runtime_scope(Path(authority.profile_id)):
+        try:
+            output = IntentStore(store, target).command(cmd)
+        except IntentCommandError as exc:
+            raise AuthorityRefusal('invalid_params', detail=str(exc)) from exc
+    return {'type': 'exec', 'output': output}
 
 
 async def _heartbeat(connection, ref, params, action):
@@ -188,6 +235,9 @@ async def control(connection, ref, params):
         publish(connection.authority, ref.session_id)
     elif action in _HEARTBEAT_ACTIONS:
         result = await _heartbeat(connection, ref, scope, action)
+        publish(connection.authority, ref.session_id)
+    elif action in _INTENT_ACTIONS:
+        result = await _intent(connection, ref, scope, action, args)
         publish(connection.authority, ref.session_id)
     else:
         from gateway.session_commands import execute_command

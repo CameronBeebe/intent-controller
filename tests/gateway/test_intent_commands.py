@@ -72,7 +72,8 @@ async def test_invalid_intent_arguments_return_usage_through_owner_and_cli(owner
 
 def test_classic_registry_handler_uses_current_session_and_fails_closed(monkeypatch):
     from hermes_cli.commands import resolve_command
-    assert resolve_command('intent').cli_only is True
+    cmd = resolve_command('intent')
+    assert cmd is not None and cmd.cli_only is False and cmd.busy_handler == 'intent'
     from cli import HermesCLI
     cli = HermesCLI.__new__(HermesCLI)
     conn = MagicMock()
@@ -221,7 +222,10 @@ def test_confidence_cloud_is_heuristic_and_revision_scoped():
                'answers': {'coverage': {'noul': .93}, 'consistent': {'noul': .94},
                            'unsupported': {'noul': .47}}}
     projected = confidence_projection({'revision': 3, 'fidelity_annotation': receipt})
-    assert projected['visual_confidence'] == pytest.approx(.53)
+    assert projected['frechet_lower'] == pytest.approx(.40)
+    assert projected['visual_confidence'] == pytest.approx(.93 * .94 * .53, abs=1e-5)
+    assert projected['frechet_upper'] == pytest.approx(.53)
+    assert projected['frechet_lower'] <= projected['visual_confidence'] <= projected['frechet_upper']
     assert projected['fidelity_probabilities']['unsupported'] == .47
     assert projected['fidelity_revision'] == 3
     assert confidence_projection({'revision': 4, 'fidelity_annotation': receipt})['visual_confidence'] is None
@@ -237,3 +241,37 @@ def test_confidence_cloud_is_heuristic_and_revision_scoped():
     assert '●' in text
     text = '\n'.join(panel_lines({**state, 'visual_confidence': None}, 120))
     assert '●' not in text and '?' in text
+
+
+@pytest.mark.asyncio
+async def test_session_control_rpc_intent_actions_mutate_and_broadcast(owner, monkeypatch):
+    from agent.intent_attractor import IntentStore, empty_state
+    monkeypatch.setattr('agent.intent_attractor.settings', lambda: {'enabled': True})
+    monkeypatch.setattr('gateway.session_local.authorize_local_source', lambda *a, **kw: True)
+    store = IntentStore(owner.db, owner.target)
+    store.save(empty_state())
+
+    edited = await owner.viewer.dispatch({
+        'id': 31, 'method': 'session.control',
+        'params': {'session_id': owner.ref.session_id, 'action': 'intent.edit',
+                   'args': {'field': 'outcome', 'text': 'Ship desktop + CLI intent controller'}},
+    })
+    assert 'result' in edited, edited
+    intent = edited['result']['control']['intent']
+    assert intent['outcome'] == 'Ship desktop + CLI intent controller'
+    assert intent['user_edited'] is True
+    assert intent['revision'] == 1
+
+    paused = await owner.viewer.dispatch({
+        'id': 32, 'method': 'session.control',
+        'params': {'session_id': owner.ref.session_id, 'action': 'intent.pause'},
+    })
+    assert paused['result']['control']['intent']['paused'] is True
+    assert paused['result']['control']['intent']['revision'] == 2
+
+    resumed = await owner.viewer.dispatch({
+        'id': 33, 'method': 'session.control',
+        'params': {'session_id': owner.ref.session_id, 'action': 'intent.resume'},
+    })
+    assert resumed['result']['control']['intent']['paused'] is False
+    assert resumed['result']['control']['intent']['revision'] == 3

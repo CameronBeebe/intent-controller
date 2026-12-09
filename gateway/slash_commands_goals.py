@@ -30,6 +30,30 @@ def _mgr_call(prefix: str, fn, *args, errors=(RuntimeError, ValueError)):
 class GatewayGoalCommandsMixin:
     """Autonomy-loop gateway commands: /goal, /loop, /refine, /review."""
 
+    async def _handle_intent_command(self, event: MessageEvent) -> str:
+        from agent.intent_attractor import IntentStore
+        from gateway.session_authorities import active_authority
+        from gateway.session_persistence import authority_persistence
+        from hermes_cli.intent_command import IntentCommandError
+
+        authority = active_authority(self)
+        session_key = self._session_key_for_source(event.source)
+        entry = self.session_store.get_entry(session_key) if getattr(self, "session_store", None) else None
+        sid = entry.session_id if entry is not None else None
+        if not sid or authority is None:
+            return "Intent-attractor unavailable: an active gateway-owned session is required."
+        store = authority_persistence(authority)
+        target = store.lineage.tip(sid)
+        arg = event.get_command_args() or ""
+
+        def run():
+            try:
+                return IntentStore(store, target).command(arg)
+            except IntentCommandError as exc:
+                return str(exc)
+
+        return await self._run_in_executor_with_context(run)
+
     async def _handle_goal_command(self, event: MessageEvent) -> str:
         from hermes_cli.goal_command import dispatch_goal_command, is_subgoal_form
         from hermes_cli.goals import last_user_message_from_db

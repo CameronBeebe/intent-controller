@@ -23677,6 +23677,30 @@
             "default": null,
             "title": "Visual Confidence"
           },
+          "frechet_lower": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Frechet Lower"
+          },
+          "frechet_upper": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Frechet Upper"
+          },
           "fidelity_revision": {
             "anyOf": [
               {
@@ -23702,6 +23726,54 @@
           "current_request": {
             "default": "",
             "title": "Current Request",
+            "type": "string"
+          },
+          "fields": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Fields",
+            "type": "object"
+          },
+          "origins": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Origins",
+            "type": "object"
+          },
+          "pins": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Pins",
+            "type": "array"
+          },
+          "stagnation_integral": {
+            "default": 0,
+            "title": "Stagnation Integral",
+            "type": "integer"
+          },
+          "progress_derivative": {
+            "default": 0,
+            "title": "Progress Derivative",
+            "type": "integer"
+          },
+          "oscillation_count": {
+            "default": 0,
+            "title": "Oscillation Count",
+            "type": "integer"
+          },
+          "error_signals": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Error Signals",
+            "type": "array"
+          },
+          "coherence_status": {
+            "default": "unknown",
+            "title": "Coherence Status",
             "type": "string"
           },
           "subgoals": {
@@ -40268,7 +40340,7 @@
       },
       "SessionControlArgs": {
         "additionalProperties": false,
-        "description": "``subgoal.add`` reads ``text``; ``subgoal.remove`` reads the 1-based ``index``.",
+        "description": "``subgoal.add`` reads ``text``; ``subgoal.remove`` reads the 1-based ``index``;\n``intent.*`` reads ``field``, ``text``, or ``revision``.",
         "properties": {
           "text": {
             "anyOf": [
@@ -40293,6 +40365,30 @@
             ],
             "default": null,
             "title": "Index"
+          },
+          "field": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Field"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Revision"
           }
         },
         "title": "SessionControlArgs",
