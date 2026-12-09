@@ -38,6 +38,7 @@ import { HalfBlockImage, KittyImage } from './cellImage.js'
 import { FpsOverlay } from './fpsOverlay.js'
 import { GoalBar } from './goalBar.js'
 import { HelpHint } from './helpHint.js'
+import { IntentBar } from './intentBar.js'
 import { Journey } from './journey.js'
 import { LoopBar } from './loopBar.js'
 import { MessageLine } from './messageLine.js'
@@ -473,6 +474,7 @@ const ComposerPane = memo(function ComposerPane({
         status={status}
       />
 
+      <IntentBar cols={Math.max(1, composer.cols - 2)} />
       <GoalBar cols={Math.max(1, composer.cols - 2)} />
       <LoopBar cols={Math.max(1, composer.cols - 2)} />
       <LiveAgentsPanel cols={Math.max(1, composer.cols - 2)} />

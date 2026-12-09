@@ -254,6 +254,7 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
   const hasControlContent = Boolean(
     controlEntry &&
     (controlEntry.error ||
+      controlEntry.snapshot?.intent ||
       controlEntry.snapshot?.goal ||
       controlEntry.snapshot?.loop ||
       controlEntry.snapshot?.heartbeat)

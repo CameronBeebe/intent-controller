@@ -8,6 +8,7 @@ import type { SessionControlEntry } from '@/store/session-control'
 
 import { SessionControlGoalSection } from './session-control-goal'
 import { SessionControlHeartbeatSection } from './session-control-heartbeat'
+import { SessionControlIntentSection } from './session-control-intent'
 import { SessionControlLoopSection } from './session-control-loop'
 
 export interface SessionControlSectionsProps {
@@ -79,6 +80,14 @@ export const SessionControlSections = memo(function SessionControlSections({
         <div aria-live="polite" className="sr-only">
           {feedbackSuccess}
         </div>
+      )}
+      {snapshot?.intent && (
+        <SessionControlIntentSection
+          intent={snapshot.intent}
+          onFeedback={handleFeedback}
+          pendingAction={entry.pendingAction}
+          sessionId={sessionId}
+        />
       )}
       {snapshot?.goal && (
         <SessionControlGoalSection
