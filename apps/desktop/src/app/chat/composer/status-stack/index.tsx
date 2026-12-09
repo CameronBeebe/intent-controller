@@ -113,6 +113,16 @@ function trayTransition(phase: keyof typeof TRAY_MOTION, animate: boolean): Tran
   return { height: { duration: height, ease: [...ease] }, opacity: { duration: opacity, ease: 'easeOut' } }
 }
 
+function hasControlEntryContent(entry: { error: string | null; snapshot: { goal?: unknown; heartbeat?: unknown; intent?: unknown; loop?: unknown } | null } | undefined): boolean {
+  if (!entry) {
+    return false
+  }
+
+  const snap = entry.snapshot
+
+  return Boolean(entry.error || snap?.intent || snap?.goal || snap?.loop || snap?.heartbeat)
+}
+
 interface ComposerStatusStackProps {
   onSubmit?: (value: string, options?: SubmitTextOptions) => Promise<boolean> | boolean
   /** The queue, built by the composer (it owns the queue's callbacks). */
@@ -251,14 +261,7 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
     sections.push({ key: 'shared-metrics', node: <SharedMetricsConsentStrip /> })
   }
 
-  const hasControlContent = Boolean(
-    controlEntry &&
-    (controlEntry.error ||
-      controlEntry.snapshot?.intent ||
-      controlEntry.snapshot?.goal ||
-      controlEntry.snapshot?.loop ||
-      controlEntry.snapshot?.heartbeat)
-  )
+  const hasControlContent = hasControlEntryContent(controlEntry)
 
   if (sessionId && controlEntry && hasControlContent) {
     sections.push({

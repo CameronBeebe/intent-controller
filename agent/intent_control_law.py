@@ -231,20 +231,17 @@ def update_control_dynamics(
         integral = 0
     elif derivative > 0:
         integral = max(0, integral - 1)
-    elif decision == 'CONTINUE_NOW' and (
-            derivative <= 0 or same_fp or (errors and errors == prev_errors)):
-        integral = min(STAGNATION_MAX, integral + 1)
-    elif same_fp and errors:
+    elif (decision == 'CONTINUE_NOW' and (
+            derivative <= 0 or same_fp or (errors and errors == prev_errors))) or (same_fp and errors):
         integral = min(STAGNATION_MAX, integral + 1)
 
     # Oscillation / limit-cycle detection (A -> B -> A chattering or repeated identical output).
     osc = int(ctrl.get('oscillation_count', 0))
     if decision == 'DONE':
         osc = 0
-    elif (prev_prev_mode and decision == prev_prev_mode and decision != prev_mode
-          and decision in ('CONTINUE_NOW', 'UNCERTAIN')):
-        osc = min(STAGNATION_MAX, osc + 1)
-    elif same_fp and decision == 'CONTINUE_NOW':
+    elif ((prev_prev_mode and decision == prev_prev_mode and decision != prev_mode
+           and decision in ('CONTINUE_NOW', 'UNCERTAIN'))
+          or (same_fp and decision == 'CONTINUE_NOW')):
         osc = min(STAGNATION_MAX, osc + 1)
     elif derivative > 0:
         osc = max(0, osc - 1)

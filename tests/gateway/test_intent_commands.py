@@ -244,7 +244,7 @@ def test_confidence_cloud_is_heuristic_and_revision_scoped():
 
 
 @pytest.mark.asyncio
-async def test_session_control_rpc_intent_actions_mutate_and_broadcast(owner, monkeypatch):
+async def test_session_control_rpc_intent_actions_mutate_and_broadcast(owner, monkeypatch):  # health: allow F811 -- pytest fixture parameter matches imported fixture
     from agent.intent_attractor import IntentStore, empty_state
     monkeypatch.setattr('agent.intent_attractor.settings', lambda: {'enabled': True})
     monkeypatch.setattr('gateway.session_local.authorize_local_source', lambda *a, **kw: True)

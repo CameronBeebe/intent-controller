@@ -25,45 +25,66 @@ export interface IntentLine {
   tone: 'accent' | 'error' | 'muted' | 'ok' | 'warn'
 }
 
+function intentSignal(score: number | null | undefined): { glyph: string; known: boolean; tone: IntentLine['tone'] } {
+  if (typeof score !== 'number' || !Number.isFinite(score)) {
+    return { glyph: '?', known: false, tone: 'muted' }
+  }
+
+  if (score >= 0.8) {
+    return { glyph: '●', known: true, tone: 'ok' }
+  }
+
+  if (score >= 0.5) {
+    return { glyph: '•', known: true, tone: 'warn' }
+  }
+
+  return { glyph: '·', known: true, tone: 'error' }
+}
+
+const DECISION_LABELS: Record<string, string> = {
+  BLOCKED: 'blocked',
+  COMPLETE: 'done',
+  DONE: 'done',
+  PAUSED: 'paused',
+  WAIT: 'waiting',
+  WAIT_FOR_EVENT: 'waiting'
+}
+
+function intentStatusDetail(intent: IntentSnapshot): string | null {
+  if (intent.paused) {
+    return 'paused'
+  }
+
+  const mapped = DECISION_LABELS[intent.decision]
+
+  if (mapped) {
+    return mapped
+  }
+
+  const stagnation = intent.stagnation_integral ?? 0
+
+  if (stagnation >= 3 || (intent.oscillation_count ?? 0) >= 2) {
+    return `stalled I=${stagnation}`
+  }
+
+  return null
+}
+
 export function intentLine(intent: IntentSnapshot | null): IntentLine | null {
   if (!intent) {
     return null
   }
 
-  const score = intent.visual_confidence
-  const known = typeof score === 'number' && Number.isFinite(score)
-  const glyph = !known ? '?' : score >= 0.8 ? '●' : score >= 0.5 ? '•' : '·'
-  const tone: IntentLine['tone'] = !known ? 'muted' : score >= 0.8 ? 'ok' : score >= 0.5 ? 'warn' : 'error'
-
-  const labelParts = [`intent r${intent.revision}`]
-
-  if (intent.user_edited) {
-    labelParts.push('user-edited')
-  }
-
-  const details: string[] = []
-
-  if (intent.paused || intent.decision === 'PAUSED') {
-    details.push('paused')
-  } else if (intent.decision === 'WAIT' || intent.decision === 'WAIT_FOR_EVENT') {
-    details.push('waiting')
-  } else if (intent.decision === 'BLOCKED') {
-    details.push('blocked')
-  } else if (intent.decision === 'DONE' || intent.decision === 'COMPLETE') {
-    details.push('done')
-  } else if ((intent.stagnation_integral ?? 0) >= 3 || (intent.oscillation_count ?? 0) >= 2) {
-    details.push(`stalled I=${intent.stagnation_integral ?? 0}`)
-  }
-
-  if (known) {
-    details.push(`F=${score.toFixed(2)}`)
-  }
+  const { glyph, known, tone } = intentSignal(intent.visual_confidence)
+  const label = intent.user_edited ? `intent r${intent.revision} user-edited` : `intent r${intent.revision}`
+  const status = intentStatusDetail(intent)
+  const details = [status, known ? `F=${(intent.visual_confidence as number).toFixed(2)}` : null].filter(Boolean)
 
   return {
     aim: intent.outcome || 'Ready for a task',
     detail: details.join(' · '),
     glyph,
-    label: labelParts.join(' '),
+    label,
     tone
   }
 }

@@ -107,10 +107,10 @@ class ReportTests(unittest.TestCase):
         from evals.intent_v1 import report
         payload = {'hostile': '</script> & \u2028 __REPORT_SCRIPT__', 'cells': []}
         html = report.render_html(payload)
-        match = re.search(r'<script id="data-report" type="application/json">(.*?)</script>', html, re.S)
+        match = re.search(r'<script id="data-report" type="application/json">(.*?)</script>', html, re.DOTALL)
         assert match is not None
         self.assertEqual(json.loads(match.group(1)), payload)
-        match = re.search(r'</script><script>(.*?)</script>', html, re.S)
+        match = re.search(r'</script><script>(.*?)</script>', html, re.DOTALL)
         assert match is not None
         script = match.group(1)
         digest = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()

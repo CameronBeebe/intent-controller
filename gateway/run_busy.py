@@ -1538,7 +1538,8 @@ class GatewayBusySessionMixin:
     async def _busy_intent_command(self, event: MessageEvent, quick_key: str, source):
         # Intent inspect/edit/pin/pause/resume/revert are revision-fenced and safe mid-run.
         await _busy_accepted()
-        return await self._handle_intent_command(event)
+        runner: Any = self
+        return await runner._handle_intent_command(event)
 
     async def _busy_goal_command(self, event: MessageEvent, quick_key: str, source):
         # Control verbs are safe mid-run (state only); setting new goal text is rejected so we don't

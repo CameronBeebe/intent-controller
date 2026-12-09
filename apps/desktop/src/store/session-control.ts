@@ -587,45 +587,15 @@ function parseIntentTrajectoryEvent(value: unknown): SessionControlIntentTraject
   }
 }
 
-function parseIntent(value: unknown): SessionControlIntent | null {
-  if (!isRecord(value)) {
-    return null
-  }
-
-  if (
-    !isInteger(value.revision) ||
-    typeof value.decision !== 'string' ||
-    typeof value.outcome !== 'string' ||
-    typeof value.user_edited !== 'boolean' ||
-    typeof value.paused !== 'boolean'
-  ) {
-    return null
-  }
-
-  const extractionStatus = (value.extraction_status ?? 'awaiting') as string
-  const workingStatus = (value.working_status ?? 'unformed') as string
-
-  if (
-    !INTENT_EXTRACTION_STATUSES.has(extractionStatus as SessionControlIntent['extraction_status']) ||
-    !INTENT_WORKING_STATUSES.has(workingStatus as SessionControlIntent['working_status'])
-  ) {
-    return null
-  }
-
-  const visualConfidence = value.visual_confidence ?? null
-  const frechetLower = value.frechet_lower ?? null
-  const frechetUpper = value.frechet_upper ?? null
-  const fidelityRevision = value.fidelity_revision ?? null
-
-  if (
-    !isNullableFiniteNumber(visualConfidence) ||
-    !isNullableFiniteNumber(frechetLower) ||
-    !isNullableFiniteNumber(frechetUpper) ||
-    !(fidelityRevision === null || isInteger(fidelityRevision))
-  ) {
-    return null
-  }
-
+function parseIntentCollections(value: UnknownRecord): {
+  errorSignals: string[]
+  fidelityProbs: Record<string, number>
+  fields: Record<string, string>
+  origins: Record<string, string>
+  pins: string[]
+  subgoals: SessionControlIntentSubgoal[]
+  trajectory: SessionControlIntentTrajectoryEvent[]
+} | null {
   const fidelityProbs = value.fidelity_probabilities ?? {}
   const fields = value.fields ?? {}
   const origins = value.origins ?? {}
@@ -648,58 +618,110 @@ function parseIntent(value: unknown): SessionControlIntent | null {
     return null
   }
 
-  const subgoals: SessionControlIntentSubgoal[] = []
+  const subgoals = rawSubgoals.map(parseIntentSubgoal)
+  const trajectory = rawTrajectory.map(parseIntentTrajectoryEvent)
 
-  for (const item of rawSubgoals) {
-    const parsed = parseIntentSubgoal(item)
-
-    if (!parsed) {
-      return null
-    }
-
-    subgoals.push(parsed)
-  }
-
-  const trajectory: SessionControlIntentTrajectoryEvent[] = []
-
-  for (const item of rawTrajectory) {
-    const parsed = parseIntentTrajectoryEvent(item)
-
-    if (!parsed) {
-      return null
-    }
-
-    trajectory.push(parsed)
+  if (subgoals.some(s => s === null) || trajectory.some(e => e === null)) {
+    return null
   }
 
   return {
-    coherence_status: typeof value.coherence_status === 'string' ? value.coherence_status : 'unknown',
-    current_request: typeof value.current_request === 'string' ? value.current_request : '',
-    decision: value.decision,
-    error_signals: [...errorSignals],
-    extraction_status: extractionStatus as SessionControlIntent['extraction_status'],
-    fidelity_phase: typeof value.fidelity_phase === 'string' ? value.fidelity_phase : '',
-    fidelity_probabilities: { ...fidelityProbs },
-    fidelity_revision: fidelityRevision,
-    fidelity_target: typeof value.fidelity_target === 'string' ? value.fidelity_target : '',
+    errorSignals: [...errorSignals],
+    fidelityProbs: { ...fidelityProbs },
     fields: { ...fields },
-    frechet_lower: frechetLower,
-    frechet_upper: frechetUpper,
     origins: { ...origins },
-    oscillation_count: isInteger(value.oscillation_count) ? value.oscillation_count : 0,
-    outcome: value.outcome,
-    paused: value.paused,
-    pending_decision: typeof value.pending_decision === 'string' ? value.pending_decision : '',
-    pending_outcome: typeof value.pending_outcome === 'string' ? value.pending_outcome : '',
     pins: [...pins],
-    progress_derivative: isInteger(value.progress_derivative) ? value.progress_derivative : 0,
-    revision: value.revision,
-    stagnation_integral: isInteger(value.stagnation_integral) ? value.stagnation_integral : 0,
-    subgoals,
-    trajectory,
-    user_edited: value.user_edited,
-    validation: typeof value.validation === 'string' ? value.validation : 'UNASSESSED',
-    visual_confidence: visualConfidence,
+    subgoals: subgoals as SessionControlIntentSubgoal[],
+    trajectory: trajectory as SessionControlIntentTrajectoryEvent[]
+  }
+}
+
+function asString(value: unknown, fallback = ''): string {
+  return typeof value === 'string' ? value : fallback
+}
+
+function asInt(value: unknown, fallback = 0): number {
+  return isInteger(value) ? value : fallback
+}
+
+function parseIntentBounds(value: UnknownRecord): {
+  fidelityRevision: number | null
+  frechetLower: number | null
+  frechetUpper: number | null
+  visualConfidence: number | null
+} | null {
+  const visualConfidence = value.visual_confidence ?? null
+  const frechetLower = value.frechet_lower ?? null
+  const frechetUpper = value.frechet_upper ?? null
+  const fidelityRevision = value.fidelity_revision ?? null
+
+  if (
+    !isNullableFiniteNumber(visualConfidence) ||
+    !isNullableFiniteNumber(frechetLower) ||
+    !isNullableFiniteNumber(frechetUpper) ||
+    !(fidelityRevision === null || isInteger(fidelityRevision))
+  ) {
+    return null
+  }
+
+  return { fidelityRevision, frechetLower, frechetUpper, visualConfidence }
+}
+
+function parseIntent(value: unknown): SessionControlIntent | null {
+  if (!isRecord(value)) {
+    return null
+  }
+
+  const extractionStatus = asString(value.extraction_status, 'awaiting')
+  const workingStatus = asString(value.working_status, 'unformed')
+  const validCore =
+    isInteger(value.revision) &&
+    typeof value.decision === 'string' &&
+    typeof value.outcome === 'string' &&
+    typeof value.user_edited === 'boolean' &&
+    typeof value.paused === 'boolean' &&
+    INTENT_EXTRACTION_STATUSES.has(extractionStatus as SessionControlIntent['extraction_status']) &&
+    INTENT_WORKING_STATUSES.has(workingStatus as SessionControlIntent['working_status'])
+
+  if (!validCore) {
+    return null
+  }
+
+  const bounds = parseIntentBounds(value)
+  const collections = parseIntentCollections(value)
+
+  if (!bounds || !collections) {
+    return null
+  }
+
+  return {
+    coherence_status: asString(value.coherence_status, 'unknown'),
+    current_request: asString(value.current_request),
+    decision: value.decision as string,
+    error_signals: collections.errorSignals,
+    extraction_status: extractionStatus as SessionControlIntent['extraction_status'],
+    fidelity_phase: asString(value.fidelity_phase),
+    fidelity_probabilities: collections.fidelityProbs,
+    fidelity_revision: bounds.fidelityRevision,
+    fidelity_target: asString(value.fidelity_target),
+    fields: collections.fields,
+    frechet_lower: bounds.frechetLower,
+    frechet_upper: bounds.frechetUpper,
+    origins: collections.origins,
+    oscillation_count: asInt(value.oscillation_count),
+    outcome: value.outcome as string,
+    paused: value.paused as boolean,
+    pending_decision: asString(value.pending_decision),
+    pending_outcome: asString(value.pending_outcome),
+    pins: collections.pins,
+    progress_derivative: asInt(value.progress_derivative),
+    revision: value.revision as number,
+    stagnation_integral: asInt(value.stagnation_integral),
+    subgoals: collections.subgoals,
+    trajectory: collections.trajectory,
+    user_edited: value.user_edited as boolean,
+    validation: asString(value.validation, 'UNASSESSED'),
+    visual_confidence: bounds.visualConfidence,
     working_status: workingStatus as SessionControlIntent['working_status']
   }
 }

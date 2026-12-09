@@ -84,6 +84,127 @@ function trendLabel(derivative: number): string | null {
   return null
 }
 
+function formatIntentHeader(intent: SessionControlIntent): string {
+  const execTag = executionTag(intent)
+  const trend = trendLabel(intent.progress_derivative)
+  const parts = [`Intent r${intent.revision}`, intent.user_edited ? 'user-edited' : null, execTag ?? trend]
+
+  return parts.filter(Boolean).join(' · ')
+}
+
+function IntentDetailsDialog({
+  intent,
+  isBusy,
+  onAction,
+  onEditField,
+  onOpenChange,
+  open
+}: {
+  intent: SessionControlIntent
+  isBusy: boolean
+  onAction: (action: SessionControlAction, args?: SessionControlActionArgs) => Promise<boolean>
+  onEditField: (field: IntentField) => void
+  onOpenChange: (open: boolean) => void
+  open: boolean
+}) {
+  const hasBounds =
+    intent.visual_confidence !== null && intent.frechet_lower !== null && intent.frechet_upper !== null
+
+  return (
+    <Dialog onOpenChange={onOpenChange} open={open}>
+      <DialogContent className="max-w-lg">
+        <DialogHeader>
+          <DialogTitle>{`Intent workspace · r${intent.revision}`}</DialogTitle>
+          <DialogDescription>
+            {`Decision: ${intent.decision} · Coherence: ${intent.coherence_status} · Stagnation I=${intent.stagnation_integral} · Trend Δ=${intent.progress_derivative}`}
+          </DialogDescription>
+        </DialogHeader>
+        <div className="max-h-[60vh] space-y-3 overflow-y-auto py-2 text-xs">
+          <div className="space-y-1.5">
+            <div className="font-medium text-muted-foreground">Authoritative & inferred fields</div>
+            {INTENT_FIELDS.map(field => {
+              const value = intent.fields[field] ?? (field === 'outcome' ? intent.outcome : '')
+              const isPinned = intent.pins.includes(field)
+              const origin = intent.origins[field] ?? 'inferred'
+
+              return (
+                <div
+                  className="flex items-start justify-between gap-2 rounded border border-(--ui-stroke-tertiary)/60 p-2"
+                  key={field}
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5 font-medium">
+                      <span className="capitalize">{field}</span>
+                      <span className="text-[0.65rem] text-muted-foreground">
+                        {origin === 'user' ? 'user-edited' : 'inferred'}
+                        {isPinned ? ' · pinned' : ''}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 break-words text-foreground/90">{value || '—'}</div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <Button disabled={isBusy} onClick={() => onEditField(field)} size="micro" type="button" variant="ghost">
+                      Edit
+                    </Button>
+                    <Button
+                      disabled={isBusy}
+                      onClick={() => void onAction(isPinned ? 'intent.unpin' : 'intent.pin', { field })}
+                      size="micro"
+                      type="button"
+                      variant="ghost"
+                    >
+                      {isPinned ? 'Unpin' : 'Pin'}
+                    </Button>
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+
+          {intent.current_request && (
+            <div>
+              <div className="font-medium text-muted-foreground">Immediate request</div>
+              <div className="mt-0.5 break-words text-foreground/90">{intent.current_request}</div>
+            </div>
+          )}
+
+          <div>
+            <div className="font-medium text-muted-foreground">Fidelity bounds (Fréchet–Hoeffding)</div>
+            <div className="mt-0.5 font-mono text-[0.7rem] text-foreground/85">
+              {hasBounds
+                ? `[${(intent.frechet_lower as number).toFixed(2)}, joint=${(intent.visual_confidence as number).toFixed(2)}, ${(intent.frechet_upper as number).toFixed(2)}]`
+                : 'Unassessed / stale for current revision'}
+            </div>
+            {Object.keys(intent.fidelity_probabilities).length > 0 && (
+              <div className="mt-0.5 font-mono text-[0.68rem] text-muted-foreground">
+                {Object.entries(intent.fidelity_probabilities)
+                  .map(([k, v]) => `p(${k})=${v.toFixed(2)}`)
+                  .join(' · ')}
+              </div>
+            )}
+          </div>
+
+          {intent.trajectory.length > 0 && (
+            <div>
+              <div className="font-medium text-muted-foreground">Recent trajectory</div>
+              <ul className="mt-1 space-y-0.5 font-mono text-[0.68rem] text-muted-foreground">
+                {intent.trajectory.slice(-6).map((ev, idx) => (
+                  <li key={`${ev.revision}-${ev.kind}-${idx}`}>{`r${ev.revision} [${ev.kind}] ${ev.label}`}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+        <DialogFooter>
+          <Button onClick={() => onOpenChange(false)} size="sm" type="button">
+            Close
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
 export const SessionControlIntentSection = memo(function SessionControlIntentSection({
   intent,
   onFeedback,
@@ -100,9 +221,10 @@ export const SessionControlIntentSection = memo(function SessionControlIntentSec
 
   const isBusy = Boolean(pendingAction)
   const signal = signalTone(intent.visual_confidence)
-  const execTag = executionTag(intent)
-  const trend = trendLabel(intent.progress_derivative)
   const activeSubgoals = intent.subgoals.filter(g => g.status === 'active')
+  const pausePending = pendingAction === 'intent.pause' || pendingAction === 'intent.resume'
+  const pauseIcon = pausePending ? 'loading' : intent.paused ? 'debug-continue' : 'debug-pause'
+  const pauseLabel = intent.paused ? 'Resume intent control' : 'Pause intent control'
 
   const handleAction = useCallback(
     async (action: SessionControlAction, args?: SessionControlActionArgs): Promise<boolean> => {
@@ -153,26 +275,14 @@ export const SessionControlIntentSection = memo(function SessionControlIntentSec
     }
   }, [editField, editText, handleAction])
 
-  const headerParts = [`Intent r${intent.revision}`]
-
-  if (intent.user_edited) {
-    headerParts.push('user-edited')
-  }
-
-  if (execTag) {
-    headerParts.push(execTag)
-  } else if (trend) {
-    headerParts.push(trend)
-  }
-
   return (
     <>
       <StatusSection
         accessory={
           <div className="flex items-center gap-0.5">
-            <Tip label={intent.paused ? 'Resume intent control' : 'Pause intent control'}>
+            <Tip label={pauseLabel}>
               <Button
-                aria-label={intent.paused ? 'Resume intent control' : 'Pause intent control'}
+                aria-label={pauseLabel}
                 className="size-6 p-0 text-muted-foreground hover:text-foreground"
                 disabled={isBusy}
                 onClick={() => void handleAction(intent.paused ? 'intent.resume' : 'intent.pause')}
@@ -180,16 +290,7 @@ export const SessionControlIntentSection = memo(function SessionControlIntentSec
                 type="button"
                 variant="ghost"
               >
-                <Codicon
-                  name={
-                    pendingAction === 'intent.pause' || pendingAction === 'intent.resume'
-                      ? 'loading'
-                      : intent.paused
-                        ? 'debug-continue'
-                        : 'debug-pause'
-                  }
-                  size="0.8rem"
-                />
+                <Codicon name={pauseIcon} size="0.8rem" />
               </Button>
             </Tip>
             <Tip label="Edit overarching aim">
@@ -225,7 +326,7 @@ export const SessionControlIntentSection = memo(function SessionControlIntentSec
             {signal.glyph}
           </span>
         }
-        label={headerParts.join(' · ')}
+        label={formatIntentHeader(intent)}
       >
         <div>
           <StatusControlRow className="text-[0.73rem] leading-4 text-foreground/92 break-words" icon="compass">
@@ -280,104 +381,14 @@ export const SessionControlIntentSection = memo(function SessionControlIntentSec
         </DialogContent>
       </Dialog>
 
-      {/* Inspect details & control-theory diagnostics dialog */}
-      <Dialog onOpenChange={setDetailsOpen} open={detailsOpen}>
-        <DialogContent className="max-w-lg">
-          <DialogHeader>
-            <DialogTitle>{`Intent workspace · r${intent.revision}`}</DialogTitle>
-            <DialogDescription>
-              {`Decision: ${intent.decision} · Coherence: ${intent.coherence_status} · Stagnation I=${intent.stagnation_integral} · Trend Δ=${intent.progress_derivative}`}
-            </DialogDescription>
-          </DialogHeader>
-          <div className="max-h-[60vh] space-y-3 overflow-y-auto py-2 text-xs">
-            <div className="space-y-1.5">
-              <div className="font-medium text-muted-foreground">Authoritative & inferred fields</div>
-              {INTENT_FIELDS.map(field => {
-                const value = intent.fields[field] ?? (field === 'outcome' ? intent.outcome : '')
-                const isPinned = intent.pins.includes(field)
-                const origin = intent.origins[field] ?? 'inferred'
-
-                return (
-                  <div
-                    className="flex items-start justify-between gap-2 rounded border border-(--ui-stroke-tertiary)/60 p-2"
-                    key={field}
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5 font-medium">
-                        <span className="capitalize">{field}</span>
-                        <span className="text-[0.65rem] text-muted-foreground">
-                          {origin === 'user' ? 'user-edited' : 'inferred'}
-                          {isPinned ? ' · pinned' : ''}
-                        </span>
-                      </div>
-                      <div className="mt-0.5 break-words text-foreground/90">{value || '—'}</div>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-1">
-                      <Button
-                        disabled={isBusy}
-                        onClick={() => openEditor(field)}
-                        size="micro"
-                        type="button"
-                        variant="ghost"
-                      >
-                        Edit
-                      </Button>
-                      <Button
-                        disabled={isBusy}
-                        onClick={() => void handleAction(isPinned ? 'intent.unpin' : 'intent.pin', { field })}
-                        size="micro"
-                        type="button"
-                        variant="ghost"
-                      >
-                        {isPinned ? 'Unpin' : 'Pin'}
-                      </Button>
-                    </div>
-                  </div>
-                )
-              })}
-            </div>
-
-            {intent.current_request && (
-              <div>
-                <div className="font-medium text-muted-foreground">Immediate request</div>
-                <div className="mt-0.5 break-words text-foreground/90">{intent.current_request}</div>
-              </div>
-            )}
-
-            <div>
-              <div className="font-medium text-muted-foreground">Fidelity bounds (Fréchet–Hoeffding)</div>
-              <div className="mt-0.5 font-mono text-[0.7rem] text-foreground/85">
-                {intent.visual_confidence !== null && intent.frechet_lower !== null && intent.frechet_upper !== null
-                  ? `[${intent.frechet_lower.toFixed(2)}, joint=${intent.visual_confidence.toFixed(2)}, ${intent.frechet_upper.toFixed(2)}]`
-                  : 'Unassessed / stale for current revision'}
-              </div>
-              {Object.keys(intent.fidelity_probabilities).length > 0 && (
-                <div className="mt-0.5 font-mono text-[0.68rem] text-muted-foreground">
-                  {Object.entries(intent.fidelity_probabilities)
-                    .map(([k, v]) => `p(${k})=${v.toFixed(2)}`)
-                    .join(' · ')}
-                </div>
-              )}
-            </div>
-
-            {intent.trajectory.length > 0 && (
-              <div>
-                <div className="font-medium text-muted-foreground">Recent trajectory</div>
-                <ul className="mt-1 space-y-0.5 font-mono text-[0.68rem] text-muted-foreground">
-                  {intent.trajectory.slice(-6).map((ev, idx) => (
-                    <li key={`${ev.revision}-${ev.kind}-${idx}`}>{`r${ev.revision} [${ev.kind}] ${ev.label}`}</li>
-                  ))}
-                </ul>
-              </div>
-            )}
-          </div>
-          <DialogFooter>
-            <Button onClick={() => setDetailsOpen(false)} size="sm" type="button">
-              Close
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <IntentDetailsDialog
+        intent={intent}
+        isBusy={isBusy}
+        onAction={handleAction}
+        onEditField={openEditor}
+        onOpenChange={setDetailsOpen}
+        open={detailsOpen}
+      />
     </>
   )
 })

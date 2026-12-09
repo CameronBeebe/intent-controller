@@ -66,8 +66,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "read_assessment": {"enabled": False, "provider": "", "model": ""},  # Explicit export opt-in.
         "intent_attractor": {"enabled": False, "provider": "", "model": "",
                              "judge_enabled": True, "semantic_continuation": True,
-                             "max_continuations": 2, "max_assessments": None,
-                             "feedback_interval": 1, "stagnation_threshold": 3},
+                             "max_continuations": 2, "max_assessments": None, "feedback_interval": 1, "stagnation_threshold": 3},
         # Turn cap: null/"none"/"unlimited"/"inf"/0/-1 = unlimited; positive int caps (resolve_turn_limit).
         "max_turns": None,
         # Optional one-time model-visible checkpoint warning before a finite turn cap is exhausted.

@@ -94,7 +94,7 @@ def test_topic_swap_live_worker_real_http_boundaries(tmp_path, arm):
             'max_output_tokens': 1024, 'deadline_epoch': 9999999999}
     save(tmp_path / 'cell.json', plan)
     run = subprocess.run([sys.executable, '-m', __name__, str(tmp_path)],
-        cwd=ROOT, env=child_env(tmp_path), capture_output=True, text=True, timeout=45)
+        cwd=ROOT, env=child_env(tmp_path), capture_output=True, text=True, timeout=45, check=False)
     assert (tmp_path / 'result.json').exists(), run.stderr
     record = json.loads((tmp_path / 'result.json').read_text())
     assert run.returncode == 0, (record, run.stderr)

@@ -36,9 +36,11 @@ class GatewayGoalCommandsMixin:
         from gateway.session_persistence import authority_persistence
         from hermes_cli.intent_command import IntentCommandError
 
-        authority = active_authority(self)
-        session_key = self._session_key_for_source(event.source)
-        entry = self.session_store.get_entry(session_key) if getattr(self, "session_store", None) else None
+        from typing import Any
+        runner: Any = self
+        authority = active_authority(runner)
+        session_key = runner._session_key_for_source(event.source)
+        entry = runner.session_store.get_entry(session_key) if getattr(runner, "session_store", None) else None
         sid = entry.session_id if entry is not None else None
         if not sid or authority is None:
             return "Intent-attractor unavailable: an active gateway-owned session is required."
@@ -52,7 +54,7 @@ class GatewayGoalCommandsMixin:
             except IntentCommandError as exc:
                 return str(exc)
 
-        return await self._run_in_executor_with_context(run)
+        return await runner._run_in_executor_with_context(run)
 
     async def _handle_goal_command(self, event: MessageEvent) -> str:
         from hermes_cli.goal_command import dispatch_goal_command, is_subgoal_form
