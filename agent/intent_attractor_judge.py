@@ -51,7 +51,8 @@ def _evaluate_auxiliary(state, model, assessment_questions):
         f'STATE:\n{json.dumps(state, ensure_ascii=False, allow_nan=False)}'
     )
     kwargs = {'task': 'intent_assessment', 'messages': [{'role': 'user', 'content': prompt}],
-              'temperature': 0.0, 'max_tokens': 512}
+              'temperature': 0.0, 'max_tokens': 1024, 'timeout': 15.0,
+              'reasoning_config': {'effort': 'none'}}
     if model:
         kwargs['model'] = model
     resp = call_llm(**kwargs)
@@ -59,6 +60,10 @@ def _evaluate_auxiliary(state, model, assessment_questions):
     text = (raw or '').strip()
     if text.startswith('```'):
         text = text.split('\n', 1)[-1].rsplit('```', 1)[0].strip()
+    if not text.startswith('{'):
+        start, end = text.find('{'), text.rfind('}')
+        if start != -1 and end > start:
+            text = text[start:end + 1]
     parsed = json.loads(text)
     if not isinstance(parsed, dict):
         raise ValueError('auxiliary_judge_non_dict')
