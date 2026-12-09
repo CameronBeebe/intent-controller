@@ -6,8 +6,8 @@ import pytest
 
 from agent.agent_init import _load_tools
 from tests.agent.test_read_file_declared_intent import _configure
-from tools.delegate_tool_config import gateway_delegation_inline_scope
-from tools.mcp_tool_agent import refresh_agent_mcp_tools, restore_agent_tool_prefix, tool_pin_version
+from agent.subagents.config import gateway_delegation_inline_scope
+from agent.tool_snapshot import refresh_agent_mcp_tools, restore_agent_tool_prefix, tool_pin_version
 
 
 def _built(intent, inline):

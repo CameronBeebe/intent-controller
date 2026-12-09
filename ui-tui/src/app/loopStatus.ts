@@ -4,6 +4,7 @@ import { atom } from 'nanostores'
 import { useEffect, useState } from 'react'
 
 import { applyGoalSnapshot } from './goalStatus.js'
+import { applyIntentSnapshot } from './intentStatus.js'
 import { $uiState } from './uiStore.js'
 
 // The session's standing /loop, as `session.control.read` / `session.control.update` report it.
@@ -20,10 +21,11 @@ export function applyLoopSnapshot(sid: string | null, loop: LoopSnapshot | null 
   }
 }
 
-/** Both bars' state from one `session.control.read` / `session.control.update` payload. */
+/** Control bars' state from one `session.control.read` / `session.control.update` payload. */
 export function applyControlSnapshot(sid: string | null, control?: null | SessionControlSnapshot) {
   applyGoalSnapshot(sid, control?.goal ?? null)
   applyLoopSnapshot(sid, control?.loop ?? null)
+  applyIntentSnapshot(sid, control?.intent ?? null)
 }
 
 export interface LoopLine {

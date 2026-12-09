@@ -40,7 +40,7 @@ def journal(path, value, secrets=()):
         if secret:
             text = text.replace(secret, '[REDACTED]')
     try:
-        with Path(path).open('a') as stream:
+        with Path(path).open('a', encoding='utf-8') as stream:
             stream.write(text + '\n')
             stream.flush()
             os.fsync(stream.fileno())

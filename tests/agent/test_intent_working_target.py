@@ -107,7 +107,7 @@ def test_negative_advice_does_not_restore_previous_actor_aim(harness, score):
         _mock_response(tool_calls=[declaration(1, mode='update', proposal=bad), call('terminal', {'command': 'check'}, 'check')]),
         _mock_response(tool_calls=[declaration(2, transition='finish')]),
         _mock_response(content='Local status checked.')]
-    with patch('model_tools.handle_function_call', return_value='checked') as execute:
+    with patch('tools.calls.handle_function_call', return_value='checked') as execute:
         result = h.agent.run_conversation('Read local status.')
     assert execute.call_count == 1
     assert not result['failed']

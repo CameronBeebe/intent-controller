@@ -36,7 +36,7 @@ def test_new_content_block_turn_requires_update(harness, content, transition):
             proposal={'update_type': 'presentation', 'fields': {}})]),
         _mock_response(content='New request reconciled.'),
     ]
-    with patch('model_tools.handle_function_call') as execute:
+    with patch('tools.calls.handle_function_call') as execute:
         result = h.agent.run_conversation(copy.deepcopy(content), conversation_history=first['messages'])
     assert not execute.called
     assert h.agent._intent_protocol_repairs == 1

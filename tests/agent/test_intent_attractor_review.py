@@ -46,7 +46,7 @@ def test_internal_producers_excluded_after_sqlite_replay(harness, monkeypatch, p
         snapshots.extend(copy.deepcopy(h.agent._session_messages))
         return next(responses)
     h.agent.client.chat.completions.create.side_effect = create
-    with patch('model_tools.handle_function_call', return_value=json.dumps({'output': 'checked', 'exit_code': 0})):
+    with patch('tools.calls.handle_function_call', return_value=json.dumps({'output': 'checked', 'exit_code': 0})):
         result = h.agent.run_conversation('Explain the result.')
     internal = [m for m in snapshots + result['messages'] if m.get('role') == 'user'
                 and m.get('content') != 'Explain the result.'

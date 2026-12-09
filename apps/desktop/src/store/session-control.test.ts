@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { JsonRpcGatewayError } from '@hermes/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -482,5 +483,54 @@ describe('session-control store', () => {
       pendingAction: null,
       snapshot: { revision: 'action-stale' }
     })
+  })
+
+  it('parses session control snapshots carrying null or populated intent control state', () => {
+    const withNullIntent = parseSessionControlSnapshot({ ...FULL_SNAPSHOT, intent: null })
+    expect(withNullIntent).not.toBeNull()
+    expect(withNullIntent?.intent).toBeNull()
+
+    const withIntent = parseSessionControlSnapshot({
+      ...FULL_SNAPSHOT,
+      intent: {
+        coherence_status: 'coherent',
+        current_request: 'Verify desktop support',
+        decision: 'CONTINUE_NOW',
+        error_signals: ['incomplete'],
+        extraction_status: 'extracted',
+        fidelity_phase: 'reconciliation',
+        fidelity_probabilities: { consistent: 0.94, coverage: 0.92, unsupported: 0.08 },
+        fidelity_revision: 3,
+        fidelity_target: 'working',
+        fields: { boundaries: 'No publish', constraints: '', outcome: 'Ship controller', questions: '', verification: 'Run tests' },
+        frechet_lower: 0.78,
+        frechet_upper: 0.92,
+        origins: { boundaries: 'user', constraints: 'inferred', outcome: 'user', questions: 'inferred', verification: 'inferred' },
+        oscillation_count: 0,
+        outcome: 'Ship controller',
+        paused: false,
+        pending_decision: '',
+        pending_outcome: '',
+        pins: ['boundaries'],
+        progress_derivative: 1,
+        revision: 3,
+        stagnation_integral: 0,
+        subgoals: [],
+        trajectory: [{ kind: 'revise', label: 'Actor working interpretation applied', revision: 3 }],
+        user_edited: true,
+        validation: 'ACCEPTED',
+        visual_confidence: 0.7956,
+        working_status: 'user-edited'
+      }
+    })
+    expect(withIntent).not.toBeNull()
+    expect(withIntent?.intent?.outcome).toBe('Ship controller')
+    expect(withIntent?.intent?.frechet_lower).toBe(0.78)
+    expect(withIntent?.intent?.frechet_upper).toBe(0.92)
+    expect(withIntent?.intent?.visual_confidence).toBe(0.7956)
+    expect(withIntent?.intent?.error_signals).toEqual(['incomplete'])
+
+    // Malformed intent payload fails closed
+    expect(parseSessionControlSnapshot({ ...FULL_SNAPSHOT, intent: { revision: 'bad' } })).toBeNull()
   })
 })

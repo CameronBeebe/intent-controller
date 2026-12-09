@@ -33,7 +33,9 @@ def save(path, data):
 
 def child_env(cell):
     # Allowlist, not suffix filtering: no inherited profiles, credentials, plugins or remote routing.
+    py_paths = [str(ROOT)] + [p for p in os.environ.get('PYTHONPATH', '').split(os.pathsep) if p and p != str(ROOT)]
     return {'PATH': os.pathsep.join([str(Path(sys.executable).parent), '/usr/bin', '/bin']),
+            'PYTHONPATH': os.pathsep.join(py_paths),
             'HOME': str(cell / 'home'), 'HERMES_HOME': str(cell / 'hermes'),
             'HERMES_RUNTIME_DIR': str(cell / 'runtime'), 'TMPDIR': str(cell / 'tmp'),
             'XDG_CACHE_HOME': str(cell / 'cache'), 'XDG_CONFIG_HOME': str(cell / 'config'),

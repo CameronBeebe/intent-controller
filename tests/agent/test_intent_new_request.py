@@ -61,7 +61,7 @@ def test_new_user_input_checkpoint_does_not_classify_from_previous_turn(harness,
             assert published is not None and published['sources'] == before['sources']
         return next(responses)
     h.agent.client.chat.completions.create.side_effect = create
-    with patch('model_tools.handle_function_call', return_value='inspected') as execute:
+    with patch('tools.calls.handle_function_call', return_value='inspected') as execute:
         result = h.agent.run_conversation(user_input, conversation_history=detour['messages'])
     assert not result['failed'] and execute.call_count == 1
     packet = wires[0]['messages'][-1]['content']

@@ -10,9 +10,11 @@ from agent.intent_attractor_updates import IntentUpdate, apply_update
 
 
 def fidelity_decision(answers):
-    if not answers:
+    from agent.intent_control_law import fidelity_bounds
+    bounds = fidelity_bounds(answers)
+    if not bounds['valid']:
         return 'UNAVAILABLE'
-    p = {k: answers[k]['noul'] for k in ('coverage', 'consistent', 'unsupported')}
+    p = bounds['probabilities']
     hi, lo = THRESHOLDS['high'], THRESHOLDS['low']
     if p['coverage'] >= hi and p['consistent'] >= hi and p['unsupported'] <= lo:
         return 'ACCEPTED'
@@ -26,14 +28,15 @@ def specification(state):
 
 
 def confidence_projection(state):
+    from agent.intent_control_law import fidelity_bounds
     annotation = (state or {}).get('fidelity_annotation') or {}
-    probabilities = {k: v.get('noul') for k, v in (annotation.get('answers') or {}).items()
-                     if k in ('coverage', 'consistent', 'unsupported')}
-    values = [probabilities.get(k) for k in ('coverage', 'consistent', 'unsupported')]
+    bounds = fidelity_bounds(annotation.get('answers'))
     current = annotation.get('revision') == (state or {}).get('revision')
-    valid = all(type(v) in (float, int) and math.isfinite(v) and 0 <= v <= 1 for v in values)
-    score = min(values[0], values[1], 1 - values[2]) if current and valid else None
-    return {'visual_confidence': score, 'fidelity_probabilities': probabilities,
+    valid = current and bounds['valid']
+    return {'visual_confidence': bounds['joint'] if valid else None,
+            'frechet_lower': bounds['frechet_lower'] if valid else None,
+            'frechet_upper': bounds['frechet_upper'] if valid else None,
+            'fidelity_probabilities': bounds['probabilities'],
             'fidelity_revision': annotation.get('revision'), 'fidelity_phase': annotation.get('phase', ''),
             'fidelity_target': annotation.get('target', '')}
 

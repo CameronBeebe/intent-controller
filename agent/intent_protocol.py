@@ -77,7 +77,8 @@ def final_fence(agent, message, messages):
     if not getattr(agent, '_intent_guidance_enabled', False):
         return None
     try:
-        if (agent._intent_attractor.read()['revision'] == agent._intent_consumed_revision
+        state = agent._intent_attractor.read()
+        if (state is not None and state['revision'] == agent._intent_consumed_revision
                 and not getattr(agent, '_pending_steer', None)):
             agent._intent_final_declared = True
             return None
@@ -146,6 +147,9 @@ def bind_request(agent, messages):
     agent._intent_request_binding = None
     try:
         state = agent._intent_attractor.read()
+        if state is None:
+            agent._intent_protocol_failed = True
+            return False
         agent._intent_request_binding = RequestBinding(
             state['revision'], json.dumps(real_sources(messages), sort_keys=True),
             agent._intent_consumed_revision)
@@ -157,6 +161,8 @@ def bind_request(agent, messages):
 
 def request_state(agent, messages):
     state = agent._intent_attractor.read()
+    if state is None:
+        raise RuntimeError('intent state missing')
     binding = agent._intent_request_binding
     if (binding is None or binding.revision != state['revision']
             or binding.visible_revision != binding.revision):
@@ -182,7 +188,7 @@ def begin(agent, messages):
     # An actor contract may be pinned before this scope is bound. Its control
     # is applied before tool dispatch, so consult the independent hosted policy
     # here too, before reading host state or invoking the profile's judge.
-    from tools.hosted_tool_policy import hosted_tool_refusal
+    from tools.context import hosted_tool_refusal
     if hosted_tool_refusal(NAME) is not None:
         agent._intent_unavailable = True
         return
@@ -191,11 +197,13 @@ def begin(agent, messages):
         for key in ('judge_enabled', 'semantic_continuation'):
             if type(settings().get(key, True)) is not bool:
                 raise ValueError('invalid intent switch')
-        for key, default in (('max_continuations', 2), ('max_assessments', None), ('feedback_interval', 1)):
+        for key, default in (('max_continuations', 2), ('max_assessments', None),
+                             ('feedback_interval', 1), ('stagnation_threshold', 3)):
             value = settings().get(key, default)
             if key == 'max_assessments' and value is None:
                 continue
-            if type(value) is not int or value < 0 or (key != 'max_assessments' and value > 20):
+            min_v = 1 if key == 'stagnation_threshold' else 0
+            if type(value) is not int or value < min_v or (key != 'max_assessments' and value > 20):
                 raise ValueError('invalid intent limit')
         store = IntentStore.for_agent(agent)
         agent._intent_attractor = store
@@ -247,6 +255,8 @@ def control_requirement(state, messages):
 def commit(agent, args, messages):
     store = agent._intent_attractor
     state = store.read()
+    if state is None:
+        raise RuntimeError('intent state missing')
     previous = copy.deepcopy(state)
     if not isinstance(args, dict) or not {'revision', 'mode', 'transition'} <= set(args) <= {'revision', 'mode', 'transition', 'proposal'}:
         raise ValueError('invalid declaration envelope')
@@ -273,10 +283,14 @@ def commit(agent, args, messages):
         update = IntentUpdate.parse(args.get('proposal'))
         if update.update_type in ('presentation', 'ambiguous') and (update.fields or update.operations):
             raise ValueError('presentation/ambiguous cannot change fields or operations')
+        if mode == 'create' and transition == 'act' and not (
+                update.fields.get('outcome', '').strip() or state['fields']['outcome'].strip()):
+            raise ValueError('initial action requires a nonblank overarching outcome')
         from agent.intent_reconciliation import reconcile
         request = redact_evidence({'owner': 'actor', 'declaration': copy.deepcopy(args), 'original_user_expressions': sources})
         state = reconcile(state, sources, update)
-        state['actor_initialized'] = True
+        if state['fields']['outcome'].strip():
+            state['actor_initialized'] = True
         if state.get('source_recovery'):
             state['source_recovery']['reconciliation_required'] = False
         state['history'][-1]['source'] = 'actor'
@@ -322,6 +336,8 @@ def dispatch_error(agent, name):
         return None
     try:
         state = agent._intent_attractor.read()
+        if state is None:
+            return 'intent authority unavailable; action not executed'
         if state['revision'] != getattr(agent, '_intent_dispatch_revision', None):
             return 'stale intent revision; action not executed; declare the current revision'
         if getattr(agent, '_pending_steer', None):
@@ -342,6 +358,8 @@ def execution_check(agent, name):
 
     def check():
         state = store.read()
+        if state is None:
+            return 'intent authority unavailable; action not executed'
         if state['revision'] != revision:
             return 'stale intent revision; action not executed; declare the current revision'
         if getattr(agent, '_pending_steer', None):
@@ -384,6 +402,13 @@ def reject(agent, message, messages, reason):
     store.record(redact_evidence({'id': f'{time.time_ns():020d}-{uuid.uuid4().hex}', 'phase': 'protocol',
                   'revision': state['revision'], 'decision': 'REPAIR', 'reason': reason,
                   'calls': [dict(name=c.function.name, arguments=c.function.arguments) for c in calls]}))
+    # Deliver any pending /steer before appending the synthetic protocol checkpoint
+    # so the actor sees and reconciles the new user input on the very next turn.
+    if getattr(agent, '_pending_steer', None):
+        steer_text = agent._drain_pending_steer()
+        if steer_text:
+            from agent.prompt_builder import steer_user_row
+            append_message(messages, steer_user_row(steer_text))
     publish(agent, messages, state)
     if agent._intent_protocol_repairs > REPAIR_LIMIT or agent.iteration_budget.remaining <= 0:
         agent._intent_protocol_failed = True

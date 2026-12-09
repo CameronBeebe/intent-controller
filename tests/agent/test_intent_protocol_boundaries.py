@@ -87,8 +87,8 @@ def test_terminal_rechecks_after_cwd_preparation_without_retry(harness, monkeypa
 def test_execution_callback_is_owner_scoped_frozen_and_reset(harness):
     from agent.intent_attractor import empty_state
     from agent.intent_protocol import execution_check
-    from tools.approval_context import bound_execution_check, execution_check_error
-    from tools.thread_context import propagate_context_to_thread
+    from approval.context import bound_execution_check, execution_check_error
+    from tools.context import propagate_context_to_thread
     h = harness
     store = IntentStore(h.agent._session_db, h.agent.session_id)
     store.save(empty_state())
@@ -116,10 +116,10 @@ def test_execution_callback_is_owner_scoped_frozen_and_reset(harness):
 def test_blocking_approval_edit_prevents_real_commands(harness, monkeypatch, tmp_path, desktop, change):
     """Wait on the real gateway queue, edit authority, then answer once."""
     from gateway.session_context import clear_session_vars
-    from tools import approval
-    from tools.terminal_scope import reset_terminal_scope, set_terminal_scope
-    from tools.terminal_tool_lifecycle import cleanup_vm
-    from tools.thread_context import propagate_context_to_thread
+    from approval import gate as approval
+    from terminal_backends.terminal_scope import reset_terminal_scope, set_terminal_scope
+    from terminal_backends.lifecycle import cleanup_vm
+    from tools.context import propagate_context_to_thread
     from tui_gateway import server
 
     h = harness
@@ -127,7 +127,7 @@ def test_blocking_approval_edit_prevents_real_commands(harness, monkeypatch, tmp
     store = IntentStore(h.agent._session_db, key)
     artifacts = [tmp_path / 'first.txt', tmp_path / 'second.txt'] if desktop else [tmp_path / 'first.txt']
     monkeypatch.setenv('HERMES_EXEC_ASK', '1')
-    monkeypatch.setattr('tools.approval_context._get_approval_mode', lambda: 'manual')
+    monkeypatch.setattr('approval.context._get_approval_mode', lambda: 'manual')
     monkeypatch.setattr('agent.title_generator.maybe_auto_title', lambda *a, **kw: None)
     published = queue.Queue()
     approval.register_gateway_notify(key, published.put)

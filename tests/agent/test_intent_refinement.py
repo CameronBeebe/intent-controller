@@ -79,7 +79,7 @@ def test_actor_refinement_applies_whole_update_and_keeps_fresh_rounds(harness, u
             updates.append(store.read())
     h.agent.status_callback = status
     h.agent.client.chat.completions.create.side_effect = create
-    with patch('model_tools.handle_function_call', return_value='scene checks passed') as execute:
+    with patch('tools.calls.handle_function_call', return_value='scene checks passed') as execute:
         result = h.agent.run_conversation(USER_SEQUENCE[3], conversation_history=history)
     state = store.read()
     assert state is not None
@@ -185,7 +185,7 @@ def test_manual_aim_edit_invalidates_permit_at_next_safe_boundary(harness):
         return 'checked'
     h.agent.client.chat.completions.create.side_effect = create
     h.probabilities.append({'complete': .99})
-    with patch('model_tools.handle_function_call', side_effect=execute):
+    with patch('tools.calls.handle_function_call', side_effect=execute):
         result = h.agent.run_conversation('Implement and test the fix.')
     assert not result['failed']
     assert executed == ['first', 'revised']

@@ -54,7 +54,7 @@ def test_max_iterations_summary_nudge_is_not_user_intent(harness):
         _mock_response(content="The iteration budget is exhausted; here is the result."),
     ]
     request = "Check the result without publishing."
-    with patch("model_tools.handle_function_call", return_value=json.dumps({"output": "checked", "exit_code": 0})):
+    with patch("tools.calls.handle_function_call", return_value=json.dumps({"output": "checked", "exit_code": 0})):
         result = h.agent.run_conversation(request)
     assert result["final_response"] == "The iteration budget is exhausted; here is the result."
     assert h.agent.client.chat.completions.create.call_count == 2

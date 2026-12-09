@@ -50,6 +50,15 @@ def render(state):
     lines.append('Immediate request: ' + (state.get('immediate_request') or {}).get('text', '—'))
     lines.append('Working interpretation (not permission): ' + json.dumps(state.get('interpretation') or {}, ensure_ascii=True))
     lines.append('Fidelity confidence receipt: ' + json.dumps(state.get('fidelity_annotation') or {}, ensure_ascii=True))
+    from agent.intent_reconciliation import confidence_projection
+    bounds = confidence_projection(state)
+    if bounds.get('visual_confidence') is not None:
+        lines.append(
+            f'Fidelity bounds (Frechet): [{bounds["frechet_lower"]:.2f}, '
+            f'joint={bounds["visual_confidence"]:.2f}, {bounds["frechet_upper"]:.2f}]'
+        )
+    if state.get('control'):
+        lines.append('Control dynamics: ' + json.dumps(state['control'], ensure_ascii=True))
     if state.get('validated_specification'):
         lines.append('Historical model-validated specification (not user approval): ' +
                      json.dumps(state['validated_specification'], ensure_ascii=True))
@@ -116,6 +125,8 @@ def dispatch(store, arg):
         raise IntentCommandError(HELP)
     state['revision'] += 1
     state['decision'] = 'PENDING'
+    from agent.intent_control_law import empty_control_state
+    state['control'] = empty_control_state(state['revision'])
     state.pop('pending_proposal', None)
     from agent.intent_attractor_updates import trajectory_event
     trajectory_event(state, 'wait' if verb == 'pause' else 'revise', 'User ' + verb)

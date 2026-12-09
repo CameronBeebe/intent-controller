@@ -14,33 +14,64 @@ FIELDS = ('outcome', 'verification', 'constraints', 'boundaries', 'questions')
 THRESHOLDS = {'high': .8, 'low': .2}
 
 
+_UNSET = object()
+
+
 class IntentStore:
     def __init__(self, db, session_id):
         if not session_id or db is None:
             raise ValueError('intent requires an exact session and durable store')
         self.db, self.session_id = db, session_id
         self.key = f'intent_attractor:{session_id}'
+        self._cas_tokens: list[tuple[dict, str | None]] = []
 
     @classmethod
     def for_agent(cls, agent):
         from agent.agent_init_session import agent_interface
         return cls(agent_interface(agent), agent.session_id)
 
-    def read(self):
+    def read_snapshot(self):
+        """Return (parsed_state, raw_json_or_none) for whole-cycle compare-and-set."""
         raw = self.db.state_meta.get(self.key)
-        return json.loads(raw) if raw else None
+        state = json.loads(raw) if raw else None
+        if state is not None:
+            self._remember_token(state, raw)
+        return state, raw
 
-    def save(self, state, expected_revision=None):
+    def _remember_token(self, state, raw):
+        self._cas_tokens = [(obj, tok) for obj, tok in self._cas_tokens if obj is not state][-7:]
+        self._cas_tokens.append((state, raw))
+
+    def _lookup_token(self, state) -> tuple[bool, str | None]:
+        for obj, tok in self._cas_tokens:
+            if obj is state:
+                return True, tok
+        return False, None
+
+    def read(self):
+        state, _ = self.read_snapshot()
+        return state
+
+    def save(self, state, expected_revision=None, *, expected_raw: object = _UNSET):
         meta = self.db.state_meta
         value = json.dumps(state)
-        if expected_revision is None:
+        if expected_revision is None and expected_raw is _UNSET:
             meta.set(self.key, value)
+            self._remember_token(state, value)
             return True
-        raw = meta.get(self.key)
-        old = json.loads(raw) if raw is not None else None
-        if (old['revision'] if old is not None else 0) != expected_revision:
-            return False
-        return meta.compare_and_set(self.key, raw, value)
+        if expected_raw is not _UNSET:
+            raw: str | None = expected_raw if isinstance(expected_raw, str) else None
+        else:
+            found, cached = self._lookup_token(state)
+            raw = cached if found else meta.get(self.key)
+        if expected_revision is not None:
+            old = json.loads(raw) if isinstance(raw, str) else None
+            if (old['revision'] if old is not None else 0) != expected_revision:
+                return False
+        ok = meta.compare_and_set(self.key, raw, value)
+        if ok:
+            self._remember_token(state, value)
+        return ok
 
     def assessments(self):
         prefix = self.key + ':assessment:'
@@ -88,7 +119,7 @@ def source_content(content):
             'omitted_blocks': max(0, len(blocks) - len(metadata))}
 
 
-def real_sources(messages):
+def real_sources_with_total(messages):
     from agent.message_metadata import is_compaction_scaffolding, stamp_message_uid
     result = []
     for msg in messages:
@@ -102,7 +133,13 @@ def real_sources(messages):
         evidence = (saved if isinstance(saved, dict) and not isinstance(msg.get('content'), list)
                     else source_content(msg.get('content')))
         result.append({'anchor': stamp_message_uid(msg), **evidence})
-    return result if len(result) <= 8 else result[:2] + result[-6:]
+    total = len(result)
+    bounded_sources = result if total <= 8 else result[:2] + result[-6:]
+    return bounded_sources, total
+
+
+def real_sources(messages):
+    return real_sources_with_total(messages)[0]
 
 
 def begin_turn(agent, messages):
@@ -112,9 +149,10 @@ def begin_turn(agent, messages):
 
 
 def empty_state():
+    from agent.intent_control_law import empty_control_state
     return {'revision': 0, 'fields': dict.fromkeys(FIELDS, ''), 'origins': dict.fromkeys(FIELDS, 'inferred'),
             'pins': [], 'sources': [], 'history': [], 'subgoals': [], 'trajectory': [], 'decision': 'PENDING', 'paused': False,
-            'continuations': 0, 'assessments_used': 0}
+            'continuations': 0, 'assessments_used': 0, 'control': empty_control_state(0)}
 
 
 def unavailable(agent, reason):
@@ -162,19 +200,8 @@ def questions():
 
 
 def decide(answers):
-    p = {k: a['noul'] for k, a in answers.items()}
-    hi, lo = THRESHOLDS['high'], THRESHOLDS['low']
-    if p['waiting'] >= hi:
-        return 'WAIT_FOR_EVENT'
-    if p['blocked'] >= hi:
-        return 'BLOCKED'
-    if p['evidence'] < hi:
-        return 'UNCERTAIN'
-    if p['complete'] >= hi and p['incomplete'] <= lo:
-        return 'DONE'
-    if p['incomplete'] >= hi and p['actionable'] >= hi and p['blocked'] <= lo and p['waiting'] <= lo:
-        return 'CONTINUE_NOW'
-    return 'UNCERTAIN'
+    from agent.intent_control_law import decide_control_mode
+    return decide_control_mode(answers, THRESHOLDS)['decision']
 
 
 def stop_gate(agent, final_msg, candidate, messages, system_prompt, api_call_count):
@@ -190,6 +217,8 @@ def _stop_gate(agent, final_msg, candidate, messages, system_prompt, api_call_co
     if store is None or getattr(agent, '_intent_unavailable', False):
         return False
     state = store.read()
+    if not state:
+        return False
     revision = state['revision']
     cfg = settings()
     if cfg.get('judge_enabled', True) is False:
@@ -213,7 +242,10 @@ def _stop_gate(agent, final_msg, candidate, messages, system_prompt, api_call_co
     from hermes_cli.goals import count_active_delegations, gather_background_processes
     processes = gather_background_processes(owner_task_id=agent.session_id)
     specification = {k: bounded(v, 1000) for k, v in state['fields'].items()}
+    _, total_sources = real_sources_with_total(messages)
+    declared_transition = ((state.get('protocol') or {}).get('declaration') or {}).get('transition', 'finish')
     envelope = {'phase': phase, 'round': state.get('tool_rounds', 0), 'intent': specification,
+                'declared_transition': declared_transition,
                 'working_interpretation': state.get('interpretation'),
                 'subgoals': state.get('subgoals', []),
                 'fidelity_context': {
@@ -229,7 +261,7 @@ def _stop_gate(agent, final_msg, candidate, messages, system_prompt, api_call_co
                                         for p in processes[:4]],
                 'omitted_processes': max(0, len(processes) - 4),
                 'origins': state['origins'], 'pins': state['pins'],
-                'omitted_sources': max(0, len(real_sources(messages)) - len(state['sources'])),
+                'omitted_sources': max(0, total_sources - len(state['sources'])),
                 'budget': {'max_continuations': cfg.get('max_continuations', 2),
                            'continuations': state['continuations'], 'assessments_used': state['assessments_used'],
                            'max_assessments': cfg.get('max_assessments'),
@@ -239,6 +271,9 @@ def _stop_gate(agent, final_msg, candidate, messages, system_prompt, api_call_co
                 'recovery': 'Use source anchors in the local session transcript; omitted evidence is not success.'}
     from agent.intent_attractor_judge import assess
     from agent.intent_attractor_updates import trajectory_event
+    from agent.intent_control_law import (
+        DEFAULT_STAGNATION_THRESHOLD, decide_control_mode, tool_evidence_fingerprint, update_control_dynamics,
+    )
     trajectory_event(state, 'assess', 'Assess ' + phase)
     state['assessments_used'] += 1  # Reserve before transport; failed attempts still consume budget.
     if not store.save(state, revision):
@@ -247,11 +282,24 @@ def _stop_gate(agent, final_msg, candidate, messages, system_prompt, api_call_co
     record = assess(envelope, cfg)
     record.update(id=f'{time.time_ns():020d}-{uuid.uuid4().hex}', session_id=agent.session_id,
                   revision=revision, thresholds=THRESHOLDS, phase=phase, round=state.get('tool_rounds', 0))
-    decision = decide(record['answers']) if record.get('answers') else 'UNAVAILABLE'
+    mode_info = decide_control_mode(record.get('answers'), THRESHOLDS) if record.get('answers') else {
+        'decision': 'UNAVAILABLE', 'coherent': False, 'reason': record.get('reason', 'unavailable'), 'conflicting_modes': []}
+    decision = mode_info['decision']
+    record['coherence'] = {k: mode_info[k] for k in ('coherent', 'reason', 'conflicting_modes')}
     if getattr(agent, '_interrupt_requested', False):
         decision = 'INTERRUPTED'
     continuing = phase == 'completion' and cfg.get('semantic_continuation', True)
-    if continuing and decision == 'CONTINUE_NOW' and (state['continuations'] >= cfg.get('max_continuations', 2)
+    record['decision'] = decision
+    fp = tool_evidence_fingerprint(evidence)
+    dynamics = update_control_dynamics(
+        state, record, tool_fingerprint=fp,
+        is_continuation=(continuing and decision == 'CONTINUE_NOW'),
+        stagnation_threshold=cfg.get('stagnation_threshold', DEFAULT_STAGNATION_THRESHOLD),
+    )
+    max_cont = cfg.get('max_continuations', 2)
+    if continuing and decision == 'CONTINUE_NOW' and (
+            state['continuations'] >= max_cont
+            or dynamics.get('unproductive_continuations', 0) > max_cont
             or api_call_count >= agent.max_iterations or agent.iteration_budget.remaining <= 0):
         decision = 'BUDGET_EXHAUSTED'
     record['decision'] = decision
@@ -293,8 +341,9 @@ def finish_turn(agent, result):
     if store is not None and result.get('interrupted'):
         try:
             state = store.read()
-            state['decision'] = 'INTERRUPTED'
-            store.save(state, state['revision'])
+            if state:
+                state['decision'] = 'INTERRUPTED'
+                store.save(state, state['revision'])
         except Exception:  # health: allow BLE001 -- preserve the interrupted result even if annotation storage fails
             agent._intent_unavailable = True
             unavailable(agent, 'finish_storage_unavailable')
@@ -306,6 +355,8 @@ def refresh_intent(agent, messages):
         return
     try:
         state = store.read()
+        if not state:
+            return
         sources = real_sources(messages)
         if (state['revision'] != getattr(agent, '_intent_consumed_revision', None)
                 or sources != getattr(agent, '_intent_published_sources', None)):
@@ -343,6 +394,8 @@ def _fence_tool_round(agent, messages):
     if store is None:
         return False
     state = store.read()
+    if not state:
+        return 'unavailable'
     if state['revision'] == getattr(agent, '_intent_consumed_revision', None):
         return False
     from agent.intent_feedback import deliver

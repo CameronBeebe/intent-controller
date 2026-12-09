@@ -69,8 +69,8 @@ def run(cell, credentials):
     started = time.monotonic()
     try:
         with (patch('agent.process_bootstrap.OpenAI', return_value=client),
-              patch('model_tools.get_tool_definitions', return_value=definitions),
-              patch('model_tools.handle_function_call', fixture_dispatch(workspace, model_tools.handle_function_call,
+              patch('tools.schemas.get_tool_definitions', return_value=definitions),
+              patch('tools.calls.handle_function_call', fixture_dispatch(workspace, model_tools.handle_function_call,
                     set(fixtures) if plan['case'] in TASKS else None,
                     receipt_path=cell / 'tool_receipts.jsonl')),
               patch('hermes_cli.plugins.discover_plugins', return_value=None),

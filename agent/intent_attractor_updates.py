@@ -119,15 +119,22 @@ def apply_update(previous, sources, update):
         for key, value in update.fields.items():
             if key not in state['pins'] and state['origins'].get(key) != 'user':
                 state['fields'][key] = value
-    if update.update_type == 'replacement' and state['fields'] != old_fields:
+    old_anchors = {s.get('anchor') for s in (previous or {}).get('sources', []) if isinstance(s, dict)}
+    new_source_arrived = any(s.get('anchor') not in old_anchors for s in sources if isinstance(s, dict))
+    if (update.update_type == 'replacement'
+            and state['fields']['outcome'] != old_fields['outcome']
+            and (new_source_arrived or not old_anchors)):
         state.update(continuations=0, assessments_used=0)
         for goal in state.setdefault('subgoals', []):
             if goal['status'] == 'active':
                 goal.update(status='suspended', revision=state['revision'] + 1)
     if update.update_type not in ('presentation', 'ambiguous'):
         reconcile_subgoals(state, update.operations, sources[-1])
-    state.update(revision=state['revision'] + 1, sources=sources,
+    from agent.intent_control_law import empty_control_state
+    next_rev = state['revision'] + 1
+    state.update(revision=next_rev, sources=sources,
                  immediate_request=sources[-1], update_type=update.update_type,
+                 control=empty_control_state(next_rev),
                  decision={'presentation': 'TURN_ONLY', 'ambiguous': 'INTENT_AMBIGUOUS'}.get(update.update_type, 'PENDING'))
     state.pop('error', None)
     state.pop('pending_proposal', None)

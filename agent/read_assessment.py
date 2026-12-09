@@ -14,7 +14,7 @@ _SLOTS = threading.BoundedSemaphore(4)
 
 def bounded_evaluate(state, model, key, *, wait_seconds=3.0):
     from agent.read_assessment_typesafe import evaluate
-    from tools.daemon_pool import DaemonThreadPoolExecutor
+    from agent.daemon_pool import DaemonThreadPoolExecutor
     if not _SLOTS.acquire(blocking=False):
         return {"label": "unavailable", "reason": "busy"}
     def run():

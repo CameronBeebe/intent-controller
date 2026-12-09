@@ -1,5 +1,6 @@
-import { JsonRpcGatewayError } from '@hermes/shared'
 import { atom } from 'nanostores'
+
+import { gatewayRefusalDetail } from '@/lib/gateway-rpc'
 
 import { $gateway } from './gateway'
 import { refreshSessionGoal } from './goals'
@@ -77,9 +78,56 @@ export interface SessionControlHeartbeat {
   status: SessionControlHeartbeatStatus
 }
 
+export interface SessionControlIntentSubgoal {
+  id: string
+  origin: 'inferred'
+  revision: number
+  sources: Record<string, unknown>[]
+  status: 'active' | 'completed' | 'suspended'
+  text: string
+}
+
+export interface SessionControlIntentTrajectoryEvent {
+  kind: 'assess' | 'blocked' | 'correct' | 'done' | 'revise' | 'uncertain' | 'wait' | 'work'
+  label: string
+  revision: number
+}
+
+export interface SessionControlIntent {
+  coherence_status: string
+  current_request: string
+  decision: string
+  error_signals: string[]
+  extraction_status: 'awaiting' | 'extracted' | 'unavailable'
+  fidelity_phase: string
+  fidelity_probabilities: Record<string, number>
+  fidelity_revision: number | null
+  fidelity_target: string
+  fields: Record<string, string>
+  frechet_lower: number | null
+  frechet_upper: number | null
+  origins: Record<string, string>
+  oscillation_count: number
+  outcome: string
+  paused: boolean
+  pending_decision: string
+  pending_outcome: string
+  pins: string[]
+  progress_derivative: number
+  revision: number
+  stagnation_integral: number
+  subgoals: SessionControlIntentSubgoal[]
+  trajectory: SessionControlIntentTrajectoryEvent[]
+  user_edited: boolean
+  validation: string
+  visual_confidence: number | null
+  working_status: 'provisional' | 'unassessed' | 'unformed' | 'user-edited' | 'validated'
+}
+
 export interface SessionControlSnapshot {
   goal: SessionControlGoal | null
   heartbeat: SessionControlHeartbeat | null
+  intent?: SessionControlIntent | null
   loop: SessionControlLoop | null
   revision: string
   updated_at: number
@@ -93,6 +141,12 @@ export type SessionControlAction =
   | 'heartbeat.clear'
   | 'heartbeat.pause'
   | 'heartbeat.resume'
+  | 'intent.edit'
+  | 'intent.pause'
+  | 'intent.pin'
+  | 'intent.resume'
+  | 'intent.revert'
+  | 'intent.unpin'
   | 'loop.pause'
   | 'loop.resume'
   | 'loop.stop'
@@ -100,7 +154,12 @@ export type SessionControlAction =
   | 'subgoal.clear'
   | 'subgoal.remove'
 
-export type SessionControlActionArgs = { index: number } | { text: string }
+export type SessionControlActionArgs =
+  | { field: string }
+  | { field: string; text: string }
+  | { index: number }
+  | { revision: number }
+  | { text: string }
 
 export interface SessionControlDispatch {
   display: string | null
@@ -444,9 +503,232 @@ function parseHeartbeat(value: unknown): SessionControlHeartbeat | null {
   }
 }
 
+const INTENT_EXTRACTION_STATUSES = new Set<SessionControlIntent['extraction_status']>([
+  'awaiting',
+  'extracted',
+  'unavailable'
+])
+const INTENT_WORKING_STATUSES = new Set<SessionControlIntent['working_status']>([
+  'unformed',
+  'unassessed',
+  'provisional',
+  'validated',
+  'user-edited'
+])
+const INTENT_SUBGOAL_STATUSES = new Set<SessionControlIntentSubgoal['status']>(['active', 'suspended', 'completed'])
+const INTENT_TRAJECTORY_KINDS = new Set<SessionControlIntentTrajectoryEvent['kind']>([
+  'work',
+  'assess',
+  'correct',
+  'wait',
+  'blocked',
+  'done',
+  'revise',
+  'uncertain'
+])
+
+function isNullableFiniteNumber(value: unknown): value is number | null {
+  return value === null || isFiniteNumber(value)
+}
+
+function isStringRecord(value: unknown): value is Record<string, string> {
+  return isRecord(value) && Object.values(value).every(v => typeof v === 'string')
+}
+
+function isNumberRecord(value: unknown): value is Record<string, number> {
+  return isRecord(value) && Object.values(value).every(v => isFiniteNumber(v))
+}
+
+function parseIntentSubgoal(value: unknown): SessionControlIntentSubgoal | null {
+  if (!isRecord(value)) {
+    return null
+  }
+
+  if (
+    typeof value.id !== 'string' ||
+    typeof value.text !== 'string' ||
+    typeof value.status !== 'string' ||
+    !INTENT_SUBGOAL_STATUSES.has(value.status as SessionControlIntentSubgoal['status']) ||
+    !isInteger(value.revision) ||
+    !Array.isArray(value.sources) ||
+    !value.sources.every(isRecord)
+  ) {
+    return null
+  }
+
+  return {
+    id: value.id,
+    origin: 'inferred',
+    revision: value.revision,
+    sources: value.sources.map(s => ({ ...s })),
+    status: value.status as SessionControlIntentSubgoal['status'],
+    text: value.text
+  }
+}
+
+function parseIntentTrajectoryEvent(value: unknown): SessionControlIntentTrajectoryEvent | null {
+  if (!isRecord(value)) {
+    return null
+  }
+
+  if (
+    typeof value.kind !== 'string' ||
+    !INTENT_TRAJECTORY_KINDS.has(value.kind as SessionControlIntentTrajectoryEvent['kind']) ||
+    !isInteger(value.revision) ||
+    typeof value.label !== 'string'
+  ) {
+    return null
+  }
+
+  return {
+    kind: value.kind as SessionControlIntentTrajectoryEvent['kind'],
+    label: value.label,
+    revision: value.revision
+  }
+}
+
+function parseIntentCollections(value: UnknownRecord): {
+  errorSignals: string[]
+  fidelityProbs: Record<string, number>
+  fields: Record<string, string>
+  origins: Record<string, string>
+  pins: string[]
+  subgoals: SessionControlIntentSubgoal[]
+  trajectory: SessionControlIntentTrajectoryEvent[]
+} | null {
+  const fidelityProbs = value.fidelity_probabilities ?? {}
+  const fields = value.fields ?? {}
+  const origins = value.origins ?? {}
+  const pins = value.pins ?? []
+  const errorSignals = value.error_signals ?? []
+  const rawSubgoals = value.subgoals ?? []
+  const rawTrajectory = value.trajectory ?? []
+
+  if (
+    !isNumberRecord(fidelityProbs) ||
+    !isStringRecord(fields) ||
+    !isStringRecord(origins) ||
+    !Array.isArray(pins) ||
+    !pins.every(p => typeof p === 'string') ||
+    !Array.isArray(errorSignals) ||
+    !errorSignals.every(s => typeof s === 'string') ||
+    !Array.isArray(rawSubgoals) ||
+    !Array.isArray(rawTrajectory)
+  ) {
+    return null
+  }
+
+  const subgoals = rawSubgoals.map(parseIntentSubgoal)
+  const trajectory = rawTrajectory.map(parseIntentTrajectoryEvent)
+
+  if (subgoals.some(s => s === null) || trajectory.some(e => e === null)) {
+    return null
+  }
+
+  return {
+    errorSignals: [...errorSignals],
+    fidelityProbs: { ...fidelityProbs },
+    fields: { ...fields },
+    origins: { ...origins },
+    pins: [...pins],
+    subgoals: subgoals as SessionControlIntentSubgoal[],
+    trajectory: trajectory as SessionControlIntentTrajectoryEvent[]
+  }
+}
+
+function asString(value: unknown, fallback = ''): string {
+  return typeof value === 'string' ? value : fallback
+}
+
+function asInt(value: unknown, fallback = 0): number {
+  return isInteger(value) ? value : fallback
+}
+
+function parseIntentBounds(value: UnknownRecord): {
+  fidelityRevision: number | null
+  frechetLower: number | null
+  frechetUpper: number | null
+  visualConfidence: number | null
+} | null {
+  const visualConfidence = value.visual_confidence ?? null
+  const frechetLower = value.frechet_lower ?? null
+  const frechetUpper = value.frechet_upper ?? null
+  const fidelityRevision = value.fidelity_revision ?? null
+
+  if (
+    !isNullableFiniteNumber(visualConfidence) ||
+    !isNullableFiniteNumber(frechetLower) ||
+    !isNullableFiniteNumber(frechetUpper) ||
+    !(fidelityRevision === null || isInteger(fidelityRevision))
+  ) {
+    return null
+  }
+
+  return { fidelityRevision, frechetLower, frechetUpper, visualConfidence }
+}
+
+function parseIntent(value: unknown): SessionControlIntent | null {
+  if (!isRecord(value)) {
+    return null
+  }
+
+  const extractionStatus = asString(value.extraction_status, 'awaiting')
+  const workingStatus = asString(value.working_status, 'unformed')
+  const validCore =
+    isInteger(value.revision) &&
+    typeof value.decision === 'string' &&
+    typeof value.outcome === 'string' &&
+    typeof value.user_edited === 'boolean' &&
+    typeof value.paused === 'boolean' &&
+    INTENT_EXTRACTION_STATUSES.has(extractionStatus as SessionControlIntent['extraction_status']) &&
+    INTENT_WORKING_STATUSES.has(workingStatus as SessionControlIntent['working_status'])
+
+  if (!validCore) {
+    return null
+  }
+
+  const bounds = parseIntentBounds(value)
+  const collections = parseIntentCollections(value)
+
+  if (!bounds || !collections) {
+    return null
+  }
+
+  return {
+    coherence_status: asString(value.coherence_status, 'unknown'),
+    current_request: asString(value.current_request),
+    decision: value.decision as string,
+    error_signals: collections.errorSignals,
+    extraction_status: extractionStatus as SessionControlIntent['extraction_status'],
+    fidelity_phase: asString(value.fidelity_phase),
+    fidelity_probabilities: collections.fidelityProbs,
+    fidelity_revision: bounds.fidelityRevision,
+    fidelity_target: asString(value.fidelity_target),
+    fields: collections.fields,
+    frechet_lower: bounds.frechetLower,
+    frechet_upper: bounds.frechetUpper,
+    origins: collections.origins,
+    oscillation_count: asInt(value.oscillation_count),
+    outcome: value.outcome as string,
+    paused: value.paused as boolean,
+    pending_decision: asString(value.pending_decision),
+    pending_outcome: asString(value.pending_outcome),
+    pins: collections.pins,
+    progress_derivative: asInt(value.progress_derivative),
+    revision: value.revision as number,
+    stagnation_integral: asInt(value.stagnation_integral),
+    subgoals: collections.subgoals,
+    trajectory: collections.trajectory,
+    user_edited: value.user_edited as boolean,
+    validation: asString(value.validation, 'UNASSESSED'),
+    visual_confidence: bounds.visualConfidence,
+    working_status: workingStatus as SessionControlIntent['working_status']
+  }
+}
+
 /** Parses the stable allowlisted backend shape into fresh renderer-owned data. */
 export function parseSessionControlSnapshot(value: unknown): SessionControlSnapshot | null {
-  if (!isRecord(value) || !hasExactFields(value, ['goal', 'loop', 'heartbeat', 'revision', 'updated_at'])) {
+  if (!isRecord(value) || !hasExactFields(value, ['goal', 'loop', 'heartbeat', 'revision', 'updated_at'], ['intent'])) {
     return null
   }
 
@@ -457,12 +739,27 @@ export function parseSessionControlSnapshot(value: unknown): SessionControlSnaps
   const goal = value.goal === null ? null : parseGoal(value.goal)
   const loop = value.loop === null ? null : parseLoop(value.loop)
   const heartbeat = value.heartbeat === null ? null : parseHeartbeat(value.heartbeat)
+  const hasIntent = hasOwn(value, 'intent') && value.intent !== null && value.intent !== undefined
+  const intent = hasIntent ? parseIntent(value.intent) : null
 
-  if ((value.goal !== null && !goal) || (value.loop !== null && !loop) || (value.heartbeat !== null && !heartbeat)) {
+  if (
+    (value.goal !== null && !goal) ||
+    (value.loop !== null && !loop) ||
+    (value.heartbeat !== null && !heartbeat) ||
+    (hasIntent && !intent)
+  ) {
     return null
   }
 
-  return { goal, heartbeat, loop, revision: value.revision, updated_at: value.updated_at }
+  const base: SessionControlSnapshot = {
+    goal,
+    heartbeat,
+    loop,
+    revision: value.revision,
+    updated_at: value.updated_at
+  }
+
+  return hasOwn(value, 'intent') ? { ...base, intent } : base
 }
 
 function parseSessionControlDispatch(value: unknown): SessionControlDispatch | null {
@@ -660,25 +957,9 @@ function beginAction(sessionId: string, action: SessionControlAction): number {
   return token
 }
 
-interface GatewayRefusalData {
-  detail?: string
-}
-
-// A gateway refusal carries its reason code as the message and the human reason as data.detail.
-function refusalDetail(error: Error): string {
-  if (!(error instanceof JsonRpcGatewayError)) {
-    return ''
-  }
-
-  // SAFETY: `error.data` is the gateway's own refusal data (gateway/session_controls.py::_refusal_data); an absent detail reads as empty.
-  const data = (error.data ?? {}) as GatewayRefusalData
-
-  return data.detail ?? ''
-}
-
 function boundedError(error: unknown): string {
   const message =
-    (error instanceof Error ? refusalDetail(error) : '') ||
+    gatewayRefusalDetail(error) ||
     (error instanceof Error
       ? error.message
       : isRecord(error) && typeof error.message === 'string'
@@ -876,7 +1157,7 @@ export async function runSessionControlAction(
       publishFailure(sessionId, token, error, true)
     }
 
-    const detail = error instanceof Error ? refusalDetail(error) : ''
+    const detail = gatewayRefusalDetail(error)
 
     throw detail ? new Error(detail, { cause: error }) : error
   }

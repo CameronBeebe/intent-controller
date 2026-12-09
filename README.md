@@ -6,13 +6,13 @@ Intent Controller is an experimental harness mod for [Hermes Agent](https://gith
 
 Preserve the overarching aim, active subgoals and immediate request while honoring new steering. Minimize unnecessary implementation complexity without weakening the intent or shifting burden to the user. Kolmogorov complexity is an ideal for simplicity, not a computable metric; code is one application, not the limit of the objective. This loop does not grant new permissions, unlimited spending or endless work.
 
-**Implemented now:** opt-in actor-maintained, editable/versioned intent; standing actor guidance and required control transitions; evidence-based completion checks and bounded continuation; advisory Jev fidelity judgments, with source provenance, manual edits/pins and revision fences preserved. Jev advice cannot veto a structurally valid interpretation. The classic CLI exposes the working intent. These mechanisms are experimental: offline checks establish invariants, not an advantage over vanilla Hermes or reliable semantic understanding.
+**Implemented now:** opt-in actor-maintained, editable/versioned intent; standing actor guidance and required control transitions; a discrete-time closed-loop control law (`agent/intent_control_law.py`) with uniform evidential gating, logical coherence/contradiction detection, exact Fréchet–Hoeffding fidelity bounds, anti-windup stagnation integral (`I`) and progress derivative (`Δ`) with `SHIFT_APPROACH` escalation, progressive structured evidence budgeting, and whole-cycle compare-and-set persistence; explicit opt-in judge providers (`provider: typesafe` primary, `provider: auxiliary` structured judge, zero silent fallback); and live interactive control surfaces across **classic CLI**, **Ink TUI (`ui-tui`)**, and **Hermes Desktop (`apps/desktop`)** via `session.control` (`intent.*` actions) and `/intent`. These mechanisms are experimental: offline checks establish invariants, not an advantage over vanilla Hermes or reliable semantic understanding.
 
 The independent file-read features can require a declared reading objective and assess returned context with Jev. A standalone context preview shows retained/omitted passages. Features are off by default; enabling external assessment exports bounded evidence to the configured backend.
 
 - [Intent loop, activation and current limits](docs/intent-attractor.md)
 - [Verification evidence and limitations](docs/intent-attractor-verification.md)
-- [Declared intent and read assessment](website/docs/developer-guide/read-assessment.md)
+- [Declared intent and read assessment](apps/docs/content/en/developer-guide/read-assessment.md)
 - [Context preview](scripts/CONTEXT_MAP.md)
 
 ## Related work
@@ -243,7 +243,7 @@ What gets imported from OpenClaw:
 
 We welcome contributions! See the [Contributing Guide](https://hermes-agent.nousresearch.com/docs/developer-guide/contributing) for development setup, code style, and PR process.
 
-Start with the [PM developer workflow](website/docs/reference/package-management.md#developer-workflow)
+Start with the [PM developer workflow](apps/docs/content/en/reference/package-management.md#developer-workflow)
 for activation, daily use, dependency changes, and leaving the environment.
 [Development Setup](CONTRIBUTING.md#development-setup) covers the separate test environment and verification commands.
 
@@ -262,5 +262,7 @@ for activation, daily use, dependency changes, and leaving the environment.
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+**Forks & third-party credentials:** Open-source forks and redistributions of Hermes Agent need their own Google Cloud OAuth client and must not reuse Nous Research's Client ID. A fork's own client will not get Connect with Gemini access unless Google approves it.
 
 Built by [Nous Research](https://nousresearch.com).

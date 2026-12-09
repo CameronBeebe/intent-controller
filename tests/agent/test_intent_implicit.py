@@ -79,7 +79,7 @@ def test_inference_edits_refuse_implicit_actions_then_require_reconciliation(har
         return _mock_response(content='Stopped at the new boundary.')
     h.agent.client.chat.completions.create.side_effect = create
     h.probabilities.append({'blocked': .99})
-    with patch('model_tools.handle_function_call') as execute:
+    with patch('tools.calls.handle_function_call') as execute:
         result = h.agent.run_conversation('Implement and test the fix.')
     assert not execute.called
     assert not result['failed']
@@ -106,7 +106,7 @@ def test_new_source_omission_is_refused_update_actions_adopt_new_revision(harnes
         if args['command'] == 'first':
             h.agent._pending_steer = 'Also inspect the output.'
         return 'verified'
-    with patch('model_tools.handle_function_call', side_effect=execute):
+    with patch('tools.calls.handle_function_call', side_effect=execute):
         result = h.agent.run_conversation('Implement and test the fix.')
     assert not result['failed']
     assert revisions == [('first', 1, 1), ('updated', 2, 2), ('inherited', 2, 2)]
@@ -126,7 +126,7 @@ def test_implicit_actions_never_replace_explicit_final_transition(harness, end_t
     responses.extend([_mock_response(content='Unqualified final.')]*3)
     h.agent.client.chat.completions.create.side_effect = responses
     h.probabilities.append({'complete': .99})
-    with patch('model_tools.handle_function_call', return_value='verified') as execute:
+    with patch('tools.calls.handle_function_call', return_value='verified') as execute:
         result = h.agent.run_conversation('Implement and test the fix.')
     assert execute.call_count == 1
     assert result['failed'] == (end_transition is None)

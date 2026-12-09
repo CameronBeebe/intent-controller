@@ -29,7 +29,7 @@ def scripted_rounds(h, count):
         wires.append(copy.deepcopy(kw))
         return next(responses)
     h.agent.client.chat.completions.create.side_effect = create
-    with patch('model_tools.handle_function_call', return_value='checked'):
+    with patch('tools.calls.handle_function_call', return_value='checked'):
         result = h.agent.run_conversation('Implement and test the fix; do not publish.')
     return wires, result, IntentStore(h.agent._session_db, h.agent.session_id)
 
@@ -80,7 +80,7 @@ def test_suppressed_judgments_never_leak_through_repairs_receipts_or_next_turn(h
         wires.append(copy.deepcopy(kw))
         return next(responses)
     h.agent.client.chat.completions.create.side_effect = create
-    with patch('model_tools.handle_function_call', return_value='checked') as execute:
+    with patch('tools.calls.handle_function_call', return_value='checked') as execute:
         first = h.agent.run_conversation('Implement and test the fix; do not publish.')
         second = h.agent.run_conversation('Now in one bullet.', conversation_history=first['messages'])
     assert not first['failed'] and not second['failed'] and execute.call_count == 1
@@ -186,7 +186,7 @@ def test_edit_during_judgment_always_delivered_without_stale_signal(harness, mon
             configure(h, judge_enabled=False)
         return next(responses)
     h.agent.client.chat.completions.create.side_effect = create
-    with patch('model_tools.handle_function_call', return_value='checked'):
+    with patch('tools.calls.handle_function_call', return_value='checked'):
         result = h.agent.run_conversation('Implement and test the fix; do not publish.')
     assert not result['failed']
     packet = wires[1]['messages'][-1]['content']
@@ -231,7 +231,7 @@ def test_finish_with_actions_repair_retries_before_finishing(harness):
         wires.append(copy.deepcopy(kw))
         return next(responses)
     h.agent.client.chat.completions.create.side_effect = create
-    with patch('model_tools.handle_function_call', return_value='checked') as execute:
+    with patch('tools.calls.handle_function_call', return_value='checked') as execute:
         result = h.agent.run_conversation('Implement and test the fix; do not publish.')
     assert not result['failed'] and execute.call_count == 1
     repair = wires[1]['messages'][-1]['content']
