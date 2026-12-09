@@ -22,7 +22,7 @@ def redact_evidence(value: Any) -> Any:
 def bounded_evaluate(state, model, key, *, wait_seconds=3.0, assessment_questions=None):
     from agent.read_assessment_typesafe import evaluate
     from agent.intent_attractor import questions
-    from tools.daemon_pool import DaemonThreadPoolExecutor
+    from agent.daemon_pool import DaemonThreadPoolExecutor
     if not _SLOTS.acquire(blocking=False):
         raise TimeoutError('judge_busy')
     def run():

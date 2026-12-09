@@ -59,7 +59,7 @@ def test_actor_update_is_applied_before_advisory_judge_and_visible_next_request(
         return next(responses)
     h.agent.client.chat.completions.create.side_effect = create
     with patch.object(intent_attractor_judge, 'assess', side_effect=assess), patch(
-            'model_tools.handle_function_call', return_value='local commits inspected') as execute:
+            'tools.calls.handle_function_call', return_value='local commits inspected') as execute:
         result = h.agent.run_conversation(STEERING, conversation_history=first['messages'])
     state = store.read()
     assert observed == [AIM], 'Jev must observe an already-applied interpretation'

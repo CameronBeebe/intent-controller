@@ -43,7 +43,7 @@ def test_restricted_tool_evidence_has_no_extra_export(harness):
         record_data_use(['no_external_export'])
         return 'PRIVATE_RESTRICTED_EVIDENCE'
 
-    with patch('model_tools.handle_function_call', side_effect=execute):
+    with patch('tools.calls.handle_function_call', side_effect=execute):
         result = h.agent.run_conversation('Analyze the local result.')
     assert not result['failed']
     assert len(h.fidelity_payloads) == 1  # Initial user-only reconciliation.
@@ -129,7 +129,7 @@ def test_edit_during_round_judgment_delivers_current_authority(harness, monkeypa
         return next(responses)
 
     h.agent.client.chat.completions.create.side_effect = create
-    with patch('model_tools.handle_function_call', return_value='observed result') as execute:
+    with patch('tools.calls.handle_function_call', return_value='observed result') as execute:
         result = h.agent.run_conversation('Check the result.')
     assert execute.call_count == 1
     assert not result['failed']

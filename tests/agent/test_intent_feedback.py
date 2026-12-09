@@ -30,7 +30,7 @@ def test_actor_receives_strong_feedback_but_budget_exhaustion_is_silent(harness)
         wires.append(copy.deepcopy(kw['messages']))
         return next(responses)
     h.agent.client.chat.completions.create.side_effect = create
-    with patch('model_tools.handle_function_call', return_value='verified') as execute:
+    with patch('tools.calls.handle_function_call', return_value='verified') as execute:
         result = h.agent.run_conversation('Implement and test the fix; do not publish.')
     assert execute.call_count == 2
     for index in (1,):
@@ -71,7 +71,7 @@ def test_unlimited_refreshes_past_four_rounds_and_final(harness, explicit_null):
         wires.append(copy.deepcopy(kw))
         return next(responses)
     h.agent.client.chat.completions.create.side_effect = create
-    with patch('model_tools.handle_function_call', return_value='verified') as execute:
+    with patch('tools.calls.handle_function_call', return_value='verified') as execute:
         result = h.agent.run_conversation('Implement and test the fix; do not publish.')
     assert not result['failed'] and execute.call_count == 5
     state = IntentStore(h.agent._session_db, h.agent.session_id).read()
@@ -127,7 +127,7 @@ def test_structured_delta_exposes_status_error_and_useful_excerpt(harness):
     tool_result = json.dumps({'metadata': {'cwd': '/irrelevant/' * 80},
         'status': 'failed', 'exit_code': 127, 'error': 'executable missing',
         'output': 'julia: command not found'})
-    with patch('model_tools.handle_function_call', return_value=tool_result):
+    with patch('tools.calls.handle_function_call', return_value=tool_result):
         h.agent.run_conversation('Create and verify Julia art.')
     packet = wires[1]['messages'][-1]['content']
     assert 'terminal: status=failed exit=127 error=executable missing' in packet
@@ -151,7 +151,7 @@ def test_wait_and_interrupt_preserve_existing_scheduling(harness, monkeypatch):
         _mock_response(tool_calls=[declaration(0, mode='create', proposal=PROPOSAL), call('terminal', {'command': 'check'}, 'one')]),
         _mock_response(tool_calls=[declaration(1, transition='wait')]),
         _mock_response(content='Waiting for the existing worker.')]
-    with patch('model_tools.handle_function_call', return_value='pending'):
+    with patch('tools.calls.handle_function_call', return_value='pending'):
         result = h.agent.run_conversation('Check the worker, then yield.')
     store = IntentStore(h.agent._session_db, h.agent.session_id)
     assert not result['failed']
@@ -176,7 +176,7 @@ def test_interrupt_during_round_judgment_never_calls_actor_again(harness, monkey
     h.probabilities.append({'incomplete': .99, 'actionable': .99})
     h.agent.client.chat.completions.create.return_value = _mock_response(tool_calls=[
         declaration(0, mode='create', proposal=PROPOSAL), call('terminal', {'command': 'check'}, 'one')])
-    with patch('model_tools.handle_function_call', return_value='checked') as execute:
+    with patch('tools.calls.handle_function_call', return_value='checked') as execute:
         result = h.agent.run_conversation('Run the checks.')
     assert execute.call_count == 1
     assert h.agent.client.chat.completions.create.call_count == 1

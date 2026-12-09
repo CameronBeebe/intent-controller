@@ -182,7 +182,7 @@ def begin(agent, messages):
     # An actor contract may be pinned before this scope is bound. Its control
     # is applied before tool dispatch, so consult the independent hosted policy
     # here too, before reading host state or invoking the profile's judge.
-    from tools.hosted_tool_policy import hosted_tool_refusal
+    from tools.context import hosted_tool_refusal
     if hosted_tool_refusal(NAME) is not None:
         agent._intent_unavailable = True
         return
@@ -384,6 +384,13 @@ def reject(agent, message, messages, reason):
     store.record(redact_evidence({'id': f'{time.time_ns():020d}-{uuid.uuid4().hex}', 'phase': 'protocol',
                   'revision': state['revision'], 'decision': 'REPAIR', 'reason': reason,
                   'calls': [dict(name=c.function.name, arguments=c.function.arguments) for c in calls]}))
+    # Deliver any pending /steer before appending the synthetic protocol checkpoint
+    # so the actor sees and reconciles the new user input on the very next turn.
+    if getattr(agent, '_pending_steer', None):
+        steer_text = agent._drain_pending_steer()
+        if steer_text:
+            from agent.prompt_builder import steer_user_row
+            append_message(messages, steer_user_row(steer_text))
     publish(agent, messages, state)
     if agent._intent_protocol_repairs > REPAIR_LIMIT or agent.iteration_budget.remaining <= 0:
         agent._intent_protocol_failed = True

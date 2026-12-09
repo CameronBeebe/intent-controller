@@ -47,7 +47,7 @@ def test_actor_contract_initializes_before_action_and_retains_before_finish(harn
     def execute(*args, **kw):
         assert IntentStore(h.agent._session_db, h.agent.session_id).read()['revision'] == 1
         return '{"output":"verified","exit_code":0}'
-    with patch('model_tools.handle_function_call', side_effect=execute) as tool:
+    with patch('tools.calls.handle_function_call', side_effect=execute) as tool:
         result = h.agent.run_conversation('Implement and test the fix; do not publish.')
     assert result['final_response'] == 'Implemented and verified.'
     assert not result['failed']
@@ -87,7 +87,7 @@ def test_omission_malformed_and_stale_controls_are_bounded_not_success(harness):
         wires.append(copy.deepcopy(kw))
         return next(responses)
     h.agent.client.chat.completions.create.side_effect = create
-    with patch('model_tools.handle_function_call') as execute:
+    with patch('tools.calls.handle_function_call') as execute:
         result = h.agent.run_conversation('Implement and test the fix.')
     assert not execute.called
     assert result['failed'] and 'Incomplete' in result['final_response']
@@ -137,7 +137,7 @@ def test_manual_edit_midflight_rejects_old_plan_then_retains_current(harness):
         return _mock_response(content='Stopped at the edited boundary.')
     h.agent.client.chat.completions.create.side_effect = create
     h.probabilities.append({'blocked': .99})
-    with patch('model_tools.handle_function_call') as execute:
+    with patch('tools.calls.handle_function_call') as execute:
         result = h.agent.run_conversation('Implement and test the fix.')
     assert not execute.called
     assert 'Read local files only' in str(wires[2]['messages'])
@@ -160,7 +160,7 @@ def test_edit_between_actions_fences_remaining_batch(harness):
     def execute(*args, **kwargs):
         store.command('edit boundaries Stop further tool work')
         return 'first completed'
-    with patch('model_tools.handle_function_call', side_effect=execute) as execute_tool:
+    with patch('tools.calls.handle_function_call', side_effect=execute) as execute_tool:
         result = h.agent.run_conversation('Implement and test the fix.')
     assert execute_tool.call_count == 1
     assert not result['failed']
@@ -200,7 +200,7 @@ def test_followthrough_requires_new_declaration_and_uses_actual_result(harness):
         _mock_response(tool_calls=[declaration(1, transition='finish')]),
         _mock_response(content='Implemented and tested.'),
     ]
-    with patch('model_tools.handle_function_call', return_value='tested') as execute:
+    with patch('tools.calls.handle_function_call', return_value='tested') as execute:
         result = h.agent.run_conversation('Implement and test the fix.')
     assert execute.call_count == 1
     assert result['final_response'] == 'Implemented and tested.'
@@ -216,7 +216,7 @@ def test_judge_unavailable_does_not_prevent_actor_working_aim_or_tool(harness, m
         _mock_response(tool_calls=[declaration(1, transition='blocked')]),
         _mock_response(content='Checked. Independent judgment unavailable.'),
     ]
-    with patch('model_tools.handle_function_call', return_value='checked') as execute:
+    with patch('tools.calls.handle_function_call', return_value='checked') as execute:
         result = h.agent.run_conversation('Implement and test the fix.')
     assert execute.call_count == 1
     state = IntentStore(h.agent._session_db, h.agent.session_id).read()
@@ -261,7 +261,7 @@ def test_material_update_edit_during_judgment_is_stale(harness, monkeypatch):
     monkeypatch.setattr(intent_attractor_judge, 'assess', assess)
     h.agent.client.chat.completions.create.return_value = _mock_response(tool_calls=[
         declaration(0, mode='create', proposal=PROPOSAL), call('terminal', {'command': 'bad'}, 'bad')])
-    with patch('model_tools.handle_function_call') as execute:
+    with patch('tools.calls.handle_function_call') as execute:
         result = h.agent.run_conversation('Implement and test the fix.')
     assert not execute.called and result['failed']
     assert store.read()['fields']['boundaries'] == 'Only inspect files'
@@ -272,7 +272,7 @@ def test_material_update_edit_during_judgment_is_stale(harness, monkeypatch):
 
 def test_saved_protocol_schema_survives_config_change_and_refresh(harness):
     from hermes_cli.config import atomic_config_write
-    from tools.mcp_tool_agent import restore_agent_tool_prefix, refresh_agent_mcp_tools, tool_pin_version
+    from agent.tool_snapshot import restore_agent_tool_prefix, refresh_agent_mcp_tools, tool_pin_version
     from run_agent import AIAgent
     from tests.agent.test_run_agent import _make_tool_defs
     h = harness
@@ -330,7 +330,7 @@ def test_edit_during_tool_approval_is_fenced_before_execution(harness, monkeypat
         _mock_response(tool_calls=[declaration(0, mode='create', proposal=PROPOSAL), call('terminal', {'command': 'bad'}, 'bad')]),
         _mock_response(tool_calls=[declaration(2, transition='blocked')]),
         _mock_response(content='No action executed.')]
-    with patch('model_tools.handle_function_call') as execute:
+    with patch('tools.calls.handle_function_call') as execute:
         result = h.agent.run_conversation('Implement and test the fix.')
     assert not execute.called
     assert not result['failed']
@@ -372,7 +372,7 @@ def test_store_failure_during_repair_never_retries_actor_or_executes(harness, mo
         monkeypatch.setattr(IntentStore, 'read', lambda *a: (_ for _ in ()).throw(OSError('private disk failure')))
         return _mock_response(tool_calls=[call('terminal', {'command': 'bad'}, 'bad')])
     h.agent.client.chat.completions.create.side_effect = create
-    with patch('model_tools.handle_function_call') as execute:
+    with patch('tools.calls.handle_function_call') as execute:
         result = h.agent.run_conversation('Implement and test the fix.')
     assert not execute.called
     assert h.agent.client.chat.completions.create.call_count == 1
@@ -380,7 +380,7 @@ def test_store_failure_during_repair_never_retries_actor_or_executes(harness, mo
 
 
 def test_disabled_saved_contract_stays_disabled_when_config_enabled(harness):
-    from tools.mcp_tool_agent import restore_agent_tool_prefix, tool_pin_version
+    from agent.tool_snapshot import restore_agent_tool_prefix, tool_pin_version
     h = harness
     saved = {'version': tool_pin_version(), 'tools': [t for t in h.agent.tools if t['function']['name'] != 'intent_control']}
     restore_agent_tool_prefix(h.agent, saved)
@@ -401,7 +401,7 @@ def test_new_steer_requires_update_once_without_auxiliary_call(harness):
     def execute(*a, **kw):
         h.agent._pending_steer = 'Only summarize the local result now.'
         return 'checked'
-    with patch('model_tools.handle_function_call', side_effect=execute):
+    with patch('tools.calls.handle_function_call', side_effect=execute):
         result = h.agent.run_conversation('Implement and test the fix.')
     state = IntentStore(h.agent._session_db, h.agent.session_id).read()
     assert state['revision'] == 2

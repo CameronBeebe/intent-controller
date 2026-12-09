@@ -51,9 +51,19 @@ class InMemoryStateMetaRepository:
         require_key(key)
         state_meta_table(self._backend, scope)[key] = value
 
-    def compare_and_set(self, key: str, expected: Optional[str], value: str) -> bool:
+    def replace(self, key: str, expected: str, value: str) -> bool:
+        scope = self._backend.scope
         require_key(key)
-        table = state_meta_table(self._backend, self._backend.scope)
+        table = state_meta_table(self._backend, scope)
+        if table.get(key) != expected:
+            return False
+        table[key] = value
+        return True
+
+    def compare_and_set(self, key: str, expected: Optional[str], value: str) -> bool:
+        scope = self._backend.scope
+        require_key(key)
+        table = state_meta_table(self._backend, scope)
         if table.get(key) != expected:
             return False
         table[key] = value

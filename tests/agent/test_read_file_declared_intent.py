@@ -29,7 +29,7 @@ def _read_schema(agent):
 
 
 def test_intent_schema_is_opt_in_and_frozen_per_agent():
-    from toolsets import agent_tool_surface
+    from tools.toolsets import agent_tool_surface
     import model_tools
 
     off = _surface()
@@ -151,7 +151,7 @@ def test_real_reads_keep_intents_in_hooks_and_sqlite_but_not_display(tmp_path, m
 
 @pytest.mark.parametrize("enabled", [False, True])
 def test_resume_uses_pinned_contract_not_new_config(tmp_path, enabled):
-    from tools.mcp_tool_agent import restore_agent_tool_prefix, tool_pin_version
+    from agent.tool_snapshot import restore_agent_tool_prefix, tool_pin_version
 
     _configure(enabled)
     original = _surface()
@@ -172,7 +172,7 @@ def test_resume_uses_pinned_contract_not_new_config(tmp_path, enabled):
 @pytest.mark.parametrize("enabled", [False, True])
 @pytest.mark.parametrize("preserve_prefix", [False, True])
 def test_restored_contract_survives_content_aware_refresh(tmp_path, enabled, preserve_prefix):
-    from tools.mcp_tool_agent import refresh_agent_mcp_tools, restore_agent_tool_prefix, tool_pin_version
+    from agent.tool_snapshot import refresh_agent_mcp_tools, restore_agent_tool_prefix, tool_pin_version
 
     _configure(enabled)
     original = _surface()
