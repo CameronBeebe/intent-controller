@@ -185,7 +185,10 @@ def questions():
         'evidence': ('Is the supplied evidence (intent, tool_ledger, artifacts, pinned_specs, and tool_results) '
                      'sufficient to decide whether the task is complete, still incomplete/actionable, blocked, or waiting? '
                      'A complete session tool_ledger plus verification output (or clear evidence of unfinished required work) '
-                     'is sufficient even when earlier raw tool bodies are summarized in tool_ledger.'),
+                     'is sufficient even when earlier raw tool bodies are summarized in tool_ledger. '
+                     'Note: when the ledger directly shows required work or tests were NOT yet performed, that IS high '
+                     'evidence (>=0.85) that the task is still incomplete/actionable (missing required work proves '
+                     'incompletion, not sensor blindness).'),
         'complete': 'Is the requested outcome achieved with its requested verification evidence?',
         'incomplete': 'Would stopping materially leave the requested outcome incomplete?',
         'actionable': 'Is there a concrete useful authorized action available NOW within the supplied actions and boundaries?',
@@ -338,7 +341,9 @@ def _stop_gate(agent, final_msg, candidate, messages, system_prompt, api_call_co
     append_message(messages, final_msg)
     agent._emit_interim_assistant_message(final_msg)
     from agent.intent_feedback import delta_packet
-    append_message(messages, {'role': 'user', 'content': delta_packet(state, '', 'fresh', decision),
+    gaps = '; '.join(record.get('unmet_requirements') or [])
+    gap_text = bounded(gaps, 450)['text'] if gaps else ''
+    append_message(messages, {'role': 'user', 'content': delta_packet(state, gap_text, 'fresh', decision),
         'display_metadata': {'intent_attractor': {'revision': revision, 'assessment_id': record['id']}}})
     agent._session_messages = messages
     return True

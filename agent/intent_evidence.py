@@ -195,9 +195,12 @@ def build_session_evidence(
         fn = calls.get(tc_id, {}) if isinstance(tc_id, str) else {}
         if fn.get('name') == 'intent_control':
             continue
+        raw_content = m.get('content', '')
+        parsed_raw = _parse_json_obj(raw_content)
+        if parsed_raw and parsed_raw.get('error') == 'intent_protocol' and parsed_raw.get('executed') is False:
+            continue
         seq += 1
         tool, _args, target = _extract_call_info(fn)
-        raw_content = m.get('content', '')
         status, summary, exit_code, body = _extract_result_digest(tool, raw_content)
 
         if tool == 'read_file' and target and target not in files_read:

@@ -21,22 +21,25 @@ from typing import Any
 from evals.intent_bench import BenchTask
 from evals.intent_bench.tasks_v1 import TASKS_V1
 from evals.intent_bench.tasks_v2 import TASKS_V2
+from evals.intent_bench.tasks_v3 import TASKS_V3
 
-ALL_TASKS: dict[str, BenchTask] = {**TASKS_V1, **TASKS_V2}
+ALL_TASKS: dict[str, BenchTask] = {**TASKS_V1, **TASKS_V2, **TASKS_V3}
 DEFAULT_ACTOR_MODEL = 'anthropic/claude-haiku-5.5'
 DEFAULT_JUDGE_MODEL = 'jev-1.14.0'
 
 
 def arm_config(arm: str, judge_model: str) -> dict[str, Any]:
+    use_aux = arm in ('D0-aux', 'D-aux')
+    use_judge = arm in ('D', 'D0', 'D0-aux', 'D-aux')
     return {
         'enabled': arm != 'A',
-        'provider': 'typesafe',
-        'model': judge_model,
-        'judge_enabled': arm == 'D',
-        'semantic_continuation': arm == 'D',
-        'max_continuations': 2 if arm == 'D' else 0,
-        'max_assessments': 32 if arm == 'D' else None,
-        'feedback_interval': 2,
+        'provider': 'auxiliary' if use_aux else 'typesafe',
+        'model': ('anthropic/claude-haiku-5.5' if use_aux and judge_model == DEFAULT_JUDGE_MODEL else judge_model),
+        'judge_enabled': use_judge,
+        'semantic_continuation': use_judge,
+        'max_continuations': 3 if use_judge else 0,
+        'max_assessments': None,
+        'feedback_interval': 0 if arm in ('D0', 'D0-aux') else 2,
         'stagnation_threshold': 3,
     }
 
@@ -344,7 +347,7 @@ def _aggregate_report(results: list[dict[str, Any]], arms: list[str]) -> str:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument('--worker', action='store_true')
-    ap.add_argument('--suite', choices=('v1', 'v2', 'all'), default='v2')
+    ap.add_argument('--suite', choices=('v1', 'v2', 'v3', 'all'), default='v3')
     ap.add_argument('--tasks', default='')
     ap.add_argument('--task', default='')
     ap.add_argument('--arm', default='')
@@ -374,6 +377,8 @@ def main(argv: list[str] | None = None) -> int:
         selected = list(TASKS_V1)
     elif args.suite == 'v2':
         selected = list(TASKS_V2)
+    elif args.suite == 'v3':
+        selected = list(TASKS_V3)
     else:
         selected = list(ALL_TASKS)
 
