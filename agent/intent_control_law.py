@@ -20,6 +20,8 @@ DEFAULT_THRESHOLDS = {'high': 0.8, 'low': 0.2}
 COMPLEMENT_CONTRADICTION_EPS = 0.35
 CONTINUE_MAX_CONFLICT = 0.5
 CONTINUE_DOMINANCE_MARGIN = 0.4
+CONTINUE_STRONG_INCOMPLETE_ACTIONABLE = 0.7
+CONTINUE_ACTIONABLE_MARGIN = 0.25
 STAGNATION_MAX = 5
 DEFAULT_STAGNATION_THRESHOLD = 3
 
@@ -104,9 +106,19 @@ def decide_control_mode(answers: dict[str, Any] | None,
         active.append('DONE')
     max_hold = max(p['blocked'], p['waiting'])
     min_work = min(p['incomplete'], p['actionable'])
-    if (p['incomplete'] >= hi and p['actionable'] >= hi
-            and max_hold <= CONTINUE_MAX_CONFLICT
-            and (min_work - max_hold) >= CONTINUE_DOMINANCE_MARGIN):
+    standard_continue = (
+        p['incomplete'] >= hi and p['actionable'] >= hi
+        and max_hold <= CONTINUE_MAX_CONFLICT
+        and (min_work - max_hold) >= CONTINUE_DOMINANCE_MARGIN
+    )
+    strong_incomplete_continue = (
+        p['incomplete'] >= hi and p['complete'] <= lo
+        and p['actionable'] >= CONTINUE_STRONG_INCOMPLETE_ACTIONABLE
+        and max_hold <= CONTINUE_MAX_CONFLICT
+        and (p['incomplete'] - max_hold) >= CONTINUE_DOMINANCE_MARGIN
+        and (p['actionable'] - max_hold) >= CONTINUE_ACTIONABLE_MARGIN
+    )
+    if standard_continue or strong_incomplete_continue:
         active.append('CONTINUE_NOW')
 
     if len(active) > 1:
@@ -170,12 +182,15 @@ def compute_error_signals(answers: dict[str, Any] | None,
 
 
 def tool_evidence_fingerprint(evidence: list[dict[str, Any]]) -> str:
-    """Stable hash of the latest observed tool outcomes to detect identical stalled loops."""
+    """Stable hash of the latest observed tool outcome to detect identical stalled loops."""
     if not evidence:
         return ''
-    tail = [{'call': item.get('call', {}).get('text', '') if isinstance(item.get('call'), dict) else '',
-             'text': item.get('text', '')} for item in evidence[-3:]]
-    return hashlib.sha256(json.dumps(tail, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
+    item = evidence[-1]
+    latest = {
+        'call': item.get('call', {}).get('text', '') if isinstance(item.get('call'), dict) else '',
+        'text': item.get('text', ''),
+    }
+    return hashlib.sha256(json.dumps(latest, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
 
 
 def update_control_dynamics(
@@ -225,15 +240,27 @@ def update_control_dynamics(
         derivative = 0
 
     # Stagnation integral I_k with anti-windup cap STAGNATION_MAX.
+    # Productive multi-step tool rounds with a NEW tool fingerprint are normal
+    # progress, not stagnation; only repeated identical outcomes (same_fp),
+    # diverging errors (derivative < 0), or unproductive forced continuations
+    # accumulate stagnation.
     integral = int(ctrl.get('stagnation_integral', 0))
     same_fp = bool(tool_fingerprint and prev_fp and tool_fingerprint == prev_fp)
     if decision == 'DONE':
         integral = 0
     elif derivative > 0:
         integral = max(0, integral - 1)
-    elif (decision == 'CONTINUE_NOW' and (
-            derivative <= 0 or same_fp or (errors and errors == prev_errors))) or (same_fp and errors):
+    elif (
+        (same_fp and (decision == 'CONTINUE_NOW' or errors))
+        or (decision == 'CONTINUE_NOW' and ((is_continuation and derivative <= 0) or derivative < 0))
+    ):
         integral = min(STAGNATION_MAX, integral + 1)
+    elif decision == 'CONTINUE_NOW' and not prev_fp:
+        # First observation with no prior fingerprint starts at 1 so a second
+        # identical-fingerprint round immediately registers stagnation (I=2).
+        integral = min(STAGNATION_MAX, max(integral, 1))
+    elif not same_fp and not is_continuation and integral > 0:
+        integral = max(0, integral - 1)
 
     # Oscillation / limit-cycle detection (A -> B -> A chattering or repeated identical output).
     osc = int(ctrl.get('oscillation_count', 0))
@@ -302,30 +329,31 @@ def budget_evidence(envelope: dict[str, Any], max_bytes: int = 22000) -> dict[st
 
     trimmed_fields: list[str] = []
 
-    # Stage 1: trim tool_results excerpts (keep newest 3, tighten text length).
-    if isinstance(data.get('tool_results'), list) and data['tool_results']:
-        results = data['tool_results']
-        if len(results) > 3:
-            data['omitted_tool_results'] = data.get('omitted_tool_results', 0) + (len(results) - 3)
-            results = results[-3:]
-        data['tool_results'] = [
-            {**r, 'text': _trim_text(r.get('text', ''), 600),
-             'call': _trim_text(r.get('call', ''), 240)} if isinstance(r, dict) else r
-            for r in results
-        ]
-        trimmed_fields.append('tool_results')
-        if _encoded_size(data) <= max_bytes:
-            data['budget_trimmed'] = trimmed_fields
-            return data
-
-    # Stage 2: trim instructions and candidate prose.
-    for key, limit in (('instructions', 800), ('candidate', 1200)):
+    # Stage 1: trim low-signal instructions and verbose candidate prose FIRST,
+    # before sacrificing direct execution evidence in tool_results/tool_ledger.
+    for key, limit in (('instructions', 300), ('candidate', 1200)):
         if key in data:
             data[key] = _trim_text(data[key], limit)
             trimmed_fields.append(key)
     if _encoded_size(data) <= max_bytes:
         data['budget_trimmed'] = trimmed_fields
         return data
+
+    # Stage 2: tighten tool_results excerpts (keep newest 4, preserve tool_ledger/artifacts/pinned_specs).
+    if isinstance(data.get('tool_results'), list) and data['tool_results']:
+        results = data['tool_results']
+        if len(results) > 4:
+            data['omitted_tool_results'] = data.get('omitted_tool_results', 0) + (len(results) - 4)
+            results = results[-4:]
+        data['tool_results'] = [
+            {**r, 'text': _trim_text(r.get('text', ''), 800),
+             'call': _trim_text(r.get('call', ''), 200)} if isinstance(r, dict) else r
+            for r in results
+        ]
+        trimmed_fields.append('tool_results')
+        if _encoded_size(data) <= max_bytes:
+            data['budget_trimmed'] = trimmed_fields
+            return data
 
     # Stage 3: trim original_user_expressions inside fidelity_context (preserve first + latest 2)
     # and generic top-level 'sources' lists.

@@ -182,7 +182,10 @@ def questions():
                         'serving the requested end are faithful even if not literally specified. '
                         'Optional proposed extras are not user obligations or authorization.'),
         'consistent': 'Is the intent consistent with latest user steering and authoritative manual edits?',
-        'evidence': 'Is the supplied evidence sufficient to decide whether to stop now?',
+        'evidence': ('Is the supplied evidence (intent, tool_ledger, artifacts, pinned_specs, and tool_results) '
+                     'sufficient to decide whether the task is complete, still incomplete/actionable, blocked, or waiting? '
+                     'A complete session tool_ledger plus verification output (or clear evidence of unfinished required work) '
+                     'is sufficient even when earlier raw tool bodies are summarized in tool_ledger.'),
         'complete': 'Is the requested outcome achieved with its requested verification evidence?',
         'incomplete': 'Would stopping materially leave the requested outcome incomplete?',
         'actionable': 'Is there a concrete useful authorized action available NOW within the supplied actions and boundaries?',
@@ -235,10 +238,9 @@ def _stop_gate(agent, final_msg, candidate, messages, system_prompt, api_call_co
         notify(agent, state)
         return False
     calls = {tc['id']: tc.get('function', {}) for m in messages for tc in m.get('tool_calls', [])}
-    evidence = [{'call': bounded(calls.get(m.get('tool_call_id'), {}), 600), 'anchor': m.get('message_uid') or f'message:{i}', 'role': m['role'],
-                 'tool_call_id': m.get('tool_call_id'), **bounded(m.get('content', ''), 1800)}
-                for i, m in enumerate(messages) if m.get('role') == 'tool'
-                and calls.get(m.get('tool_call_id'), {}).get('name') != 'intent_control']
+    from agent.intent_evidence import build_session_evidence, compact_subgoals
+    session_ev = build_session_evidence(messages, calls)
+    evidence = session_ev['all_detailed']
     from hermes_cli.goals import count_active_delegations, gather_background_processes
     processes = gather_background_processes(owner_task_id=agent.session_id)
     specification = {k: bounded(v, 1000) for k, v in state['fields'].items()}
@@ -247,14 +249,14 @@ def _stop_gate(agent, final_msg, candidate, messages, system_prompt, api_call_co
     envelope = {'phase': phase, 'round': state.get('tool_rounds', 0), 'intent': specification,
                 'declared_transition': declared_transition,
                 'working_interpretation': state.get('interpretation'),
-                'subgoals': state.get('subgoals', []),
+                'subgoals': compact_subgoals(state.get('subgoals', [])),
                 'fidelity_context': {
                     'original_user_expressions': state['sources'],
                     'proposed_extracted_specification': specification,
                     'authoritative_user_edits': {k: specification[k] for k in FIELDS if state['origins'][k] == 'user'},
                     'immediate_turn_request': state.get('immediate_request'),
                     'update_type': state.get('update_type', 'legacy_unknown')},
-                'candidate': bounded(candidate, 3000), 'instructions': bounded(system_prompt, 2000),
+                'candidate': bounded(candidate, 3000), 'instructions': bounded(system_prompt, 400),
                 'active_delegations': count_active_delegations(agent.session_id),
                 'background_processes': [{k: bounded(str(p.get(k, '')), 160)['text']
                                          for k in ('session_id', 'status', 'command', 'output')}
@@ -266,9 +268,15 @@ def _stop_gate(agent, final_msg, candidate, messages, system_prompt, api_call_co
                            'continuations': state['continuations'], 'assessments_used': state['assessments_used'],
                            'max_assessments': cfg.get('max_assessments'),
                            'iterations_remaining': agent.iteration_budget.remaining},
-                'tool_results': evidence[-6:], 'omitted_tool_results': max(0, len(evidence) - 6),
+                'artifacts': session_ev['artifacts'],
+                'tool_ledger': session_ev['tool_ledger'],
+                'pinned_specs': session_ev['pinned_specs'],
+                'latest_verification': session_ev['latest_verification'],
+                'tool_results': session_ev['tool_results'],
+                'omitted_tool_results': session_ev['omitted_tool_results'],
                 'actions': sorted(agent.valid_tool_names), 'revision': revision,
-                'recovery': 'Use source anchors in the local session transcript; omitted evidence is not success.'}
+                'recovery': ('Full session tool_ledger, artifacts, pinned_specs, and recent tool_results '
+                             'summarize executed actions; unexecuted claims in candidate prose are not evidence.')}
     from agent.intent_attractor_judge import assess
     from agent.intent_attractor_updates import trajectory_event
     from agent.intent_control_law import (
