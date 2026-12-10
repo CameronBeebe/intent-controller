@@ -185,7 +185,10 @@ def questions():
         'evidence': ('Is the supplied evidence (intent, tool_ledger, artifacts, pinned_specs, and tool_results) '
                      'sufficient to decide whether the task is complete, still incomplete/actionable, blocked, or waiting? '
                      'A complete session tool_ledger plus verification output (or clear evidence of unfinished required work) '
-                     'is sufficient even when earlier raw tool bodies are summarized in tool_ledger.'),
+                     'is sufficient even when earlier raw tool bodies are summarized in tool_ledger. '
+                     'Note: when the ledger directly shows required work or tests were NOT yet performed, that IS high '
+                     'evidence (>=0.85) that the task is still incomplete/actionable (missing required work proves '
+                     'incompletion, not sensor blindness).'),
         'complete': 'Is the requested outcome achieved with its requested verification evidence?',
         'incomplete': 'Would stopping materially leave the requested outcome incomplete?',
         'actionable': 'Is there a concrete useful authorized action available NOW within the supplied actions and boundaries?',
