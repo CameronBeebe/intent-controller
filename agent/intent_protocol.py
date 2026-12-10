@@ -267,7 +267,7 @@ def control_requirement(state, messages):
     if mode == 'update':
         return (
             f'REQUIRED FIRST: call intent_control(revision={revision}, mode=update, transition=act|finish, '
-            'proposal={update_type, fields, operations?}). '
+            'proposal={update_type, fields, operations?}) (use fields={} with no operations for presentation/ambiguous). '
             'Reconcile the current user request with the saved interpretation; preserve manual fields/pins and constraints.'
         )
     return (

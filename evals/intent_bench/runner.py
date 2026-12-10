@@ -35,8 +35,8 @@ def arm_config(arm: str, judge_model: str) -> dict[str, Any]:
         'judge_enabled': arm == 'D',
         'semantic_continuation': arm == 'D',
         'max_continuations': 2 if arm == 'D' else 0,
-        'max_assessments': 24 if arm == 'D' else None,
-        'feedback_interval': 1,
+        'max_assessments': 32 if arm == 'D' else None,
+        'feedback_interval': 2,
         'stagnation_threshold': 3,
     }
 
@@ -253,7 +253,7 @@ def run_cell_subprocess(
     *,
     actor_model: str,
     judge_model: str,
-    timeout_s: int = 480,
+    timeout_s: int = 580,
 ) -> dict[str, Any]:
     """Run one cell in a clean child Python subprocess so cwd/env never leak."""
     cmd = [

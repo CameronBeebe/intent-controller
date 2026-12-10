@@ -231,7 +231,9 @@ def _after_tool_round(agent, store, messages, system_prompt, api_call_count):
     state['feedback_interval'] = cadence
     if not store.save(state, revision):
         return
-    due = cadence > 0 and state['tool_rounds'] % cadence == 0
+    cap = cfg.get('max_assessments')
+    reserve_for_stop_gate = cap is not None and cap >= 4 and (cap - state['assessments_used']) <= 2
+    due = cadence > 0 and state['tool_rounds'] % cadence == 0 and not reserve_for_stop_gate
     before = (state.get('last_judgment') or {}).get('assessment_id')
     if due:
         try:

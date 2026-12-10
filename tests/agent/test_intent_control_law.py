@@ -412,3 +412,34 @@ def test_consecutive_repairs_reset_after_valid_commit_and_steer_does_not_burn_bu
     assert not res['failed']
     assert h.agent._intent_protocol_repairs == 3
     assert h.agent._intent_consecutive_repairs == 0
+
+
+def test_tool_round_reserves_final_assessment_slots_for_completion_stop_gate(harness):
+    from unittest.mock import patch
+    from hermes_cli.config import atomic_config_write
+    from tests.agent.test_intent_protocol import PROPOSAL, call, declaration
+    from tests.agent.test_run_agent import _mock_response
+
+    h = harness
+    # max_assessments=4: 1 reconciliation + 1 tool_round + 2 reserved for completion -> 2nd tool_round skipped!
+    h.config['agent']['intent_attractor'].update({'max_assessments': 4, 'feedback_interval': 1})
+    atomic_config_write(h.home / 'config.yaml', h.config)
+    h.probabilities.extend([
+        {'incomplete': 0.95, 'actionable': 0.95, 'evidence': 0.95},
+        {'complete': 0.99, 'evidence': 0.95},
+    ])
+    h.agent.client.chat.completions.create.side_effect = [
+        _mock_response(tool_calls=[declaration(0, mode='create', transition='act', proposal=PROPOSAL),
+                                  call('terminal', {'command': 'echo step1'}, 'c1')]),
+        _mock_response(tool_calls=[call('terminal', {'command': 'echo step2'}, 'c2')]),
+        _mock_response(tool_calls=[declaration(1, mode='retain', transition='finish')]),
+        _mock_response(content='Finished with stop gate intact.'),
+    ]
+    with patch('tools.calls.handle_function_call', side_effect=['step1 ok', 'step2 ok']):
+        res = h.agent.run_conversation('Run step1 and step2 and verify.')
+    assert not res['failed']
+    # Round 1 ran tool_round, Round 2 skipped to reserve 2 slots, then completion stop gate ran!
+    phases = [json.loads(p['state'])['phase'] for p in h.payloads]
+    assert phases == ['tool_round', 'completion']
+    state = IntentStore(h.agent._session_db, h.agent.session_id).read()
+    assert state is not None and state['decision'] == 'DONE'
