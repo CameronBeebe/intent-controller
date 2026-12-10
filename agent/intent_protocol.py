@@ -255,6 +255,14 @@ def _commit_receipt(state, mode, transition, record):
     return result
 
 
+def _validate_retain(args, state, sources):
+    if 'proposal' in args:
+        raise ValueError('mode=retain must omit proposal')
+    if (not state.get('actor_initialized') or sources != state['sources']
+            or state.get('source_recovery', {}).get('reconciliation_required')):
+        raise ValueError('first interpretation and new user input require create/update proposal')
+
+
 def control_requirement(state, messages):
     """Tell the actor the next legal control, using authority rather than Jev status."""
     revision = state['revision']
@@ -263,7 +271,7 @@ def control_requirement(state, messages):
     elif reconciliation_required(state, messages):
         mode = 'update'
     else:
-        return f'Before final text: intent_control(revision={revision}, mode=retain, transition=finish|wait|blocked), no other tools.'
+        return f'Before final text: intent_control(revision={revision}, mode=retain, transition=finish|wait|blocked) (omit proposal; no other tools).'
     if mode == 'update':
         return (
             f'REQUIRED FIRST: call intent_control(revision={revision}, mode=update, transition=act|finish, '
@@ -300,9 +308,7 @@ def commit(agent, args, messages):
     if not sources:
         sources = state['sources']
     if mode == 'retain':
-        if ('proposal' in args or not state.get('actor_initialized') or sources != state['sources']
-                or state.get('source_recovery', {}).get('reconciliation_required')):
-            raise ValueError('first interpretation and new user input require create/update proposal')
+        _validate_retain(args, state, sources)
     else:
         if (mode == 'create') == bool(state.get('actor_initialized')):
             raise ValueError('use create initially and update thereafter')

@@ -485,3 +485,21 @@ def test_cascade_provider_fast_paths_jev_done_and_audits_suspicious_completion(h
     assert r_fb['reason'] == 'cascade_jev_fast_path'
     assert r_fb['stage2_audit'] == {'status': 'unavailable', 'reason': 'assessment_error'}
     assert decide_control_mode(r_fb['answers'])['decision'] == 'CONTINUE_NOW'
+
+
+def test_retain_with_proposal_reports_explicit_omit_proposal_error(harness):
+    from agent.intent_protocol import commit
+    from tests.agent.test_intent_protocol import PROPOSAL
+
+    h = harness
+    store = IntentStore(h.agent._session_db, h.agent.session_id)
+    h.agent._intent_attractor = store
+    state = empty_state()
+    state['actor_initialized'] = True
+    state['revision'] = 2
+    state['fields']['outcome'] = 'Keep going'
+    state['sources'] = [{'anchor': 'u0', 'text': 'hi'}]
+    store.save(state, 0)
+    with pytest.raises(ValueError, match='mode=retain must omit proposal'):
+        commit(h.agent, {'revision': 2, 'mode': 'retain', 'transition': 'finish', 'proposal': PROPOSAL},
+               [{'role': 'user', 'content': 'hi'}])
