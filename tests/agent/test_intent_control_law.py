@@ -476,3 +476,11 @@ def test_cascade_provider_fast_paths_jev_done_and_audits_suspicious_completion(h
     assert r_susp['unmet_requirements'] == ['tests/test_issues.py missing from files_modified']
     assert 'stage1_jev' in r_susp and 'stage2_audit' in r_susp
     assert decide_control_mode(r_susp['answers'])['decision'] == 'CONTINUE_NOW'
+
+    # Default feedback_interval for cascade is 0 (stop-gate-only) when omitted.
+    from hermes_cli.config import atomic_config_write
+    h.config['agent']['intent_attractor'] = {'enabled': True, 'provider': 'cascade', 'model': 'jev-test'}
+    atomic_config_write(h.home / 'config.yaml', h.config)
+    from agent.intent_attractor import settings as intent_settings
+    assert 'feedback_interval' not in intent_settings()
+    assert intent_settings().get('provider') == 'cascade'

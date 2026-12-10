@@ -227,7 +227,8 @@ def _after_tool_round(agent, store, messages, system_prompt, api_call_count):
     revision = state['revision']
     state.update(tool_rounds=state.get('tool_rounds', 0) + 1, feedback_anchors=anchors)
     cfg = settings()
-    cadence = cfg.get('feedback_interval', 1)
+    default_cadence = 0 if cfg.get('provider') == 'cascade' else 1
+    cadence = cfg.get('feedback_interval', default_cadence)
     state['feedback_interval'] = cadence
     if not store.save(state, revision):
         return
