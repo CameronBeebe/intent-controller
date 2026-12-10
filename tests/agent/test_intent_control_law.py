@@ -310,6 +310,7 @@ def test_session_evidence_ledger_pins_specs_tracks_artifacts_and_preserves_test_
     }
     msgs = [
         {'role': 'tool', 'tool_call_id': 'ic', 'content': '{"accepted": true}'},
+        {'role': 'tool', 'tool_call_id': 'c1', 'content': json.dumps({'error': 'intent_protocol', 'executed': False})},
         {'role': 'tool', 'tool_call_id': 'c1', 'content': json.dumps({'content': '# SPEC\nMust preserve legacy_api.py', 'total_lines': 2})},
         {'role': 'tool', 'tool_call_id': 'c2', 'content': json.dumps({'verified': True})},
         {'role': 'tool', 'tool_call_id': 'c3', 'content': json.dumps({'diff': '--- a/b.py'})},

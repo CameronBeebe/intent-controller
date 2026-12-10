@@ -338,7 +338,9 @@ def _stop_gate(agent, final_msg, candidate, messages, system_prompt, api_call_co
     append_message(messages, final_msg)
     agent._emit_interim_assistant_message(final_msg)
     from agent.intent_feedback import delta_packet
-    append_message(messages, {'role': 'user', 'content': delta_packet(state, '', 'fresh', decision),
+    gaps = '; '.join(record.get('unmet_requirements') or [])
+    gap_text = bounded(gaps, 450)['text'] if gaps else ''
+    append_message(messages, {'role': 'user', 'content': delta_packet(state, gap_text, 'fresh', decision),
         'display_metadata': {'intent_attractor': {'revision': revision, 'assessment_id': record['id']}}})
     agent._session_messages = messages
     return True
