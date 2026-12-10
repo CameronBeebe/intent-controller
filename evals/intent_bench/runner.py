@@ -10,6 +10,7 @@ import argparse
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -109,6 +110,8 @@ def execute_cell_inprocess(
 
     task = ALL_TASKS[task_name]
     cell_dir = out_root / f'{task_name}-{arm}-t{trial}'
+    if cell_dir.exists():
+        shutil.rmtree(cell_dir)
     home = cell_dir / 'hermes'
     ws = cell_dir / 'workspace'
     home.mkdir(parents=True, exist_ok=True)
@@ -128,7 +131,7 @@ def execute_cell_inprocess(
     cfg = load_config()
     cfg['model'] = {'default': actor_model, 'provider': 'openrouter'}
     cfg['agent']['intent_attractor'] = arm_config(arm, judge_model)
-    cfg['terminal'] = {'backend': 'local'}
+    cfg['terminal'] = {'backend': 'local', 'timeout': 20}
     cfg['approvals'] = {'mode': 'off'}
     cfg['compression'] = {'enabled': False}
     atomic_config_write(home / 'config.yaml', cfg)
