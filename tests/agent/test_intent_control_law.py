@@ -376,3 +376,39 @@ def test_productive_multistep_tool_rounds_do_not_falsely_escalate_shift_approach
         dyn = update_control_dynamics(state, rec, tool_fingerprint=f'fp-step-{rd}', stagnation_threshold=3)
         assert dyn['escalate'] is False, f'false SHIFT_APPROACH on productive step {rd}'
         assert dyn['stagnation_integral'] <= 1
+
+
+def test_presentation_update_allows_omitted_fields():
+    from agent.intent_attractor_updates import IntentUpdate
+    parsed = IntentUpdate.parse({'update_type': 'presentation'})
+    assert parsed.update_type == 'presentation'
+    assert parsed.fields == {}
+    assert parsed.operations == []
+
+
+def test_consecutive_repairs_reset_after_valid_commit_and_steer_does_not_burn_budget(harness):
+    from unittest.mock import patch
+    from tests.agent.test_intent_protocol import PROPOSAL, call, declaration
+    from tests.agent.test_run_agent import _mock_response
+
+    h = harness
+    h.probabilities.append({'complete': 0.99, 'evidence': 0.95})
+    h.agent.client.chat.completions.create.side_effect = [
+        # 1) Missing create -> repair #1 (consecutive=1)
+        _mock_response(tool_calls=[call('terminal', {'command': 'echo hi'}, 'c0')]),
+        # 2) Valid create -> commits cleanly, resets consecutive_repairs=0!
+        _mock_response(tool_calls=[declaration(0, mode='create', transition='act', proposal=PROPOSAL),
+                                  call('terminal', {'command': 'echo hi'}, 'c1')]),
+        # 3) Forgot transition=finish -> repair #2 (consecutive=1 <= REPAIR_LIMIT)
+        _mock_response(content='Done without finish declaration.'),
+        # 4) Forgot transition=finish again -> repair #3 (consecutive=2 <= REPAIR_LIMIT!)
+        _mock_response(content='Still forgot finish declaration.'),
+        # 5) Valid retain+finish -> commits cleanly, resets consecutive_repairs=0!
+        _mock_response(tool_calls=[declaration(1, mode='retain', transition='finish')]),
+        _mock_response(content='Verified and finished cleanly.'),
+    ]
+    with patch('tools.calls.handle_function_call', return_value='ok'):
+        res = h.agent.run_conversation('Run echo hi and finish.')
+    assert not res['failed']
+    assert h.agent._intent_protocol_repairs == 3
+    assert h.agent._intent_consecutive_repairs == 0

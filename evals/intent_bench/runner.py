@@ -352,6 +352,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument('--model', default=DEFAULT_ACTOR_MODEL)
     ap.add_argument('--judge-model', default=DEFAULT_JUDGE_MODEL)
     ap.add_argument('--out', default='')
+    ap.add_argument('--resume', action='store_true')
     args = ap.parse_args(argv)
 
     out_root = Path(args.out or f'/Users/sciphi/.hermes/cache/scratch/intent-bench-{int(time.time())}')
@@ -376,6 +377,16 @@ def main(argv: list[str] | None = None) -> int:
     arms = [a.strip() for a in args.arms.split(',') if a.strip()]
     jobs = [(t, arm, tr) for t in selected for arm in arms for tr in range(1, args.trials + 1)]
     results: list[dict[str, Any]] = []
+    pending_jobs: list[tuple[str, str, int]] = []
+    for t, arm, tr in jobs:
+        cached = out_root / f'{t}-{arm}-t{tr}' / 'summary.json'
+        if args.resume and cached.exists():
+            rec = json.loads(cached.read_text(encoding='utf-8'))
+            if rec.get('cost_status') != 'worker_error':
+                results.append(rec)
+                print(f'  [cached] {t:26s} Arm={arm} t{tr} {rec["passed_checks"]}/{rec["total_checks"]} all={rec["all_passed"]!s:5s}', flush=True)
+                continue
+        pending_jobs.append((t, arm, tr))
 
     with ThreadPoolExecutor(max_workers=max(1, args.parallel)) as pool:
         futs = {
@@ -383,7 +394,7 @@ def main(argv: list[str] | None = None) -> int:
                 run_cell_subprocess, out_root, t, arm, tr,
                 actor_model=args.model, judge_model=args.judge_model,
             ): (t, arm, tr)
-            for t, arm, tr in jobs
+            for t, arm, tr in pending_jobs
         }
         for fut in as_completed(futs):
             rec = fut.result()

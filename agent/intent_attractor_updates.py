@@ -32,10 +32,19 @@ class IntentUpdate:
 
     @classmethod
     def parse(cls, value):
-        if not isinstance(value, dict) or not {'update_type', 'fields'} <= set(value) <= {'update_type', 'fields', 'operations'}:
+        if not isinstance(value, dict) or not set(value) <= {'update_type', 'fields', 'operations'}:
             raise ValueError('invalid intent update envelope')
-        kind, fields = value['update_type'], value['fields']
-        if not isinstance(kind, str) or kind not in UPDATE_TYPES or not isinstance(fields, dict):
+        kind = value.get('update_type')
+        if not isinstance(kind, str) or kind not in UPDATE_TYPES:
+            raise ValueError('invalid intent update type')
+        if 'fields' not in value:
+            if kind in ('presentation', 'ambiguous'):
+                fields: dict[str, str] = {}
+            else:
+                raise ValueError('invalid intent update envelope')
+        else:
+            fields = value['fields']
+        if not isinstance(fields, dict):
             raise ValueError('invalid intent update type')
         if not set(fields) <= set(FIELDS) or any(not isinstance(v, str) or len(v) > 1000 for v in fields.values()):
             raise ValueError('invalid intent update fields')

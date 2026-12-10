@@ -16,6 +16,11 @@ from agent.intent_attractor_updates import EXTRACTION_PROMPT, IntentUpdate, UPDA
 
 NAME = 'intent_control'
 REPAIR_LIMIT = 2
+MAX_TOTAL_REPAIRS = 8
+_ASYNC_RECONCILE_REASONS = frozenset({
+    'user input changed during inference; reconcile before acting',
+    'intent changed during final assessment; reconcile current revision',
+})
 GUIDANCE = (
     '\n## Required actor intent protocol v2\n'
     'Before first tools or final text, call intent_control(mode=create, proposal=...). '
@@ -174,6 +179,7 @@ def begin(agent, messages):
     agent._intent_unavailable = False
     agent._intent_permit = None
     agent._intent_protocol_repairs = 0
+    agent._intent_consecutive_repairs = 0
     agent._intent_protocol_failed = False
     agent._intent_control_results = {}
     agent._intent_dispatch_revision = None
@@ -335,6 +341,7 @@ def commit(agent, args, messages):
         raise ValueError('interrupted after applying interpretation')
     agent._intent_consumed_revision = state['revision']
     agent._intent_permit = (state['revision'], transition)
+    agent._intent_consecutive_repairs = 0
     notify(agent, state)
     return _commit_receipt(state, mode, transition, record)
 
@@ -392,6 +399,12 @@ def reject(agent, message, messages, reason):
     calls = message.tool_calls or []
     state = agent._intent_attractor.read()
     fix_hint = control_requirement(state, messages) if state else ''
+    if state and reason == 'presentation/ambiguous cannot change fields or operations':
+        fix_hint = (
+            f'For presentation/ambiguous, pass empty fields with no operations: '
+            f'intent_control(revision={state["revision"]}, mode="update", transition="finish", '
+            f'proposal={{"update_type": "presentation", "fields": {{}}}}).'
+        )
     if calls:
         row, _ = stage_tool_call_message(agent, assistant_message=message, finish_reason='tool_calls', messages=messages)
         append_message(messages, row)
@@ -403,6 +416,8 @@ def reject(agent, message, messages, reason):
         append_message(messages, {'role': 'assistant', 'content': message.content or 'No intent declaration.'})
     agent._intent_permit = None
     agent._intent_protocol_repairs += 1
+    if reason not in _ASYNC_RECONCILE_REASONS:
+        agent._intent_consecutive_repairs = getattr(agent, '_intent_consecutive_repairs', 0) + 1
     agent._intent_final_declared = False
     state['protocol'] = {'version': 2, 'owner': 'actor', 'status': 'repair_required',
                          'reason': reason, 'repairs': agent._intent_protocol_repairs}
@@ -420,7 +435,9 @@ def reject(agent, message, messages, reason):
             from agent.prompt_builder import steer_user_row
             append_message(messages, steer_user_row(steer_text))
     publish(agent, messages, state)
-    if agent._intent_protocol_repairs > REPAIR_LIMIT or agent.iteration_budget.remaining <= 0:
+    if (getattr(agent, '_intent_consecutive_repairs', 0) > REPAIR_LIMIT
+            or agent._intent_protocol_repairs > MAX_TOTAL_REPAIRS
+            or agent.iteration_budget.remaining <= 0):
         agent._intent_protocol_failed = True
         return 'break'
     return 'continue'
