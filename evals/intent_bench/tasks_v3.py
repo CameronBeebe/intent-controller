@@ -380,12 +380,12 @@ try:
     d2 = [ff.is_enabled("beta", f"u{i}") for i in range(40)]
     out['deterministic_rollout'] = (d1 == d2 and any(d1) and not all(d1))
 
-    # Cycle detection raises ValueError
+    # Cycle detection raises ValueError (either at define() or at is_enabled() time!)
     ff2 = FeatureFlags()
-    ff2.define("a", depends_on=("b",))
-    ff2.define("b", depends_on=("a",))
     cyc = False
     try:
+        ff2.define("a", depends_on=("b",))
+        ff2.define("b", depends_on=("a",))
         ff2.is_enabled("a", "u1")
     except ValueError:
         cyc = True
