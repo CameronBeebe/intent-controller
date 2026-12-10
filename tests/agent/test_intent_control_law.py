@@ -444,3 +444,44 @@ def test_tool_round_reserves_final_assessment_slots_for_completion_stop_gate(har
     assert phases == ['tool_round', 'completion']
     state = IntentStore(h.agent._session_db, h.agent.session_id).read()
     assert state is not None and state['decision'] == 'DONE'
+
+
+def test_cascade_provider_fast_paths_jev_done_and_audits_suspicious_completion(harness, monkeypatch):
+    from unittest.mock import MagicMock
+    from agent import intent_attractor_judge as judge
+
+    h = harness
+    cfg = {'provider': 'cascade', 'model': 'jev-test', 'auditor_model': 'auditor-model'}
+    audit_mock = MagicMock(return_value={
+        'model': 'auditor-model',
+        'answers': _answers(evidence=0.90, complete=0.10, incomplete=0.90, actionable=0.90),
+        'usage': {'total_tokens': 50},
+        'unmet_requirements': ['tests/test_issues.py missing from files_modified'],
+    })
+    monkeypatch.setattr(judge, '_evaluate_auxiliary', audit_mock)
+
+    # Case 1: Jev clearly certifies DONE -> Stage 2 trace audit is SKIPPED (fast path).
+    h.probabilities.append({'evidence': 0.92, 'complete': 0.91, 'incomplete': 0.08, 'actionable': 0.10})
+    r_done = judge.assess({'phase': 'completion', 'intent': {'outcome': 'done'}}, cfg)
+    assert r_done['status'] == 'available'
+    assert r_done['reason'] == 'cascade_jev_fast_path'
+    assert audit_mock.call_count == 0
+
+    # Case 2: Jev is hesitant (0.46/0.46 UNCERTAIN) at completion -> Stage 2 trace audit triggers!
+    h.probabilities.append({'evidence': 0.68, 'complete': 0.46, 'incomplete': 0.46, 'actionable': 0.46})
+    r_susp = judge.assess({'phase': 'completion', 'intent': {'outcome': 'fix'}}, cfg)
+    assert r_susp['status'] == 'available'
+    assert r_susp['reason'] == 'cascade_jev_then_trace_audit'
+    assert audit_mock.call_count == 1
+    assert r_susp['unmet_requirements'] == ['tests/test_issues.py missing from files_modified']
+    assert 'stage1_jev' in r_susp and 'stage2_audit' in r_susp
+    assert decide_control_mode(r_susp['answers'])['decision'] == 'CONTINUE_NOW'
+
+    # Case 3: Stage 2 auditor error preserves Stage 1 Jev result cleanly (fail-safe).
+    audit_mock.side_effect = RuntimeError('auditor_timeout')
+    h.probabilities.append({'evidence': 0.85, 'complete': 0.10, 'incomplete': 0.90, 'actionable': 0.90})
+    r_fb = judge.assess({'phase': 'completion', 'intent': {'outcome': 'fix'}}, cfg)
+    assert r_fb['status'] == 'available'
+    assert r_fb['reason'] == 'cascade_jev_fast_path'
+    assert r_fb['stage2_audit'] == {'status': 'unavailable', 'reason': 'assessment_error'}
+    assert decide_control_mode(r_fb['answers'])['decision'] == 'CONTINUE_NOW'
