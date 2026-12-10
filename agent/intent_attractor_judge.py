@@ -100,6 +100,47 @@ def _evaluate_auxiliary(state, model, assessment_questions):
             'usage': usage, 'unmet_requirements': gaps}
 
 
+def _should_cascade_audit(state, answers):
+    """Trigger Stage-2 trace review only at completion when Stage-1 Jev is suspicious or CONTINUE_NOW."""
+    if not isinstance(state, dict) or state.get('phase') != 'completion':
+        return False
+    from agent.intent_control_law import decide_control_mode
+    decision = decide_control_mode(answers)['decision']
+    if decision == 'CONTINUE_NOW':
+        return True
+    if decision in ('DONE', 'WAIT_FOR_EVENT', 'BLOCKED'):
+        return False
+    # Jev returned UNCERTAIN: escalate to trace review if Jev isn't already strongly leaning complete.
+    def _p(key):
+        val = (answers or {}).get(key)
+        return float(val['noul']) if isinstance(val, dict) and isinstance(val.get('noul'), (int, float)) else 0.5
+    return _p('incomplete') >= 0.30 or _p('complete') < 0.70
+
+
+def _assess_cascade(state, settings, q, assessment_questions, record):
+    from agent.secret_scope import get_secret
+    key = get_secret('TYPESAFE_API_KEY')
+    if not key:
+        record['reason'] = 'missing_key'
+        return
+    jev = bounded_evaluate(state, settings['model'], key, assessment_questions=assessment_questions)
+    record.update({k: jev[k] for k in ('model', 'answers', 'usage')})
+    record.update(status='available', reason='cascade_jev_fast_path',
+                  stage1_jev={'model': jev['model'], 'answers': jev['answers'], 'usage': jev.get('usage')})
+    auditor_model = settings.get('auditor_model')
+    if not auditor_model or not _should_cascade_audit(state, jev['answers']):
+        return
+    try:
+        audit = _evaluate_auxiliary(state, auditor_model, q)
+        record.update(model=audit['model'], answers=audit['answers'],
+                      stage2_audit={'model': audit['model'], 'usage': audit.get('usage')},
+                      reason='cascade_jev_then_trace_audit')
+        if audit.get('unmet_requirements'):
+            record['unmet_requirements'] = audit['unmet_requirements']
+    except Exception:  # health: allow BLE001 -- preserve Stage-1 Jev result if optional Stage-2 auditor fails
+        record['stage2_audit'] = {'status': 'unavailable', 'reason': 'assessment_error'}
+
+
 def assess(state, settings, assessment_questions=None):
     from agent.intent_attractor import questions
     from agent.intent_control_law import budget_evidence
@@ -131,6 +172,8 @@ def assess(state, settings, assessment_questions=None):
             if result.get('unmet_requirements'):
                 record['unmet_requirements'] = result['unmet_requirements']
             record.update(status='available', reason='auxiliary_structured_judge')
+        elif provider == 'cascade' and settings.get('model'):
+            _assess_cascade(state, settings, q, assessment_questions, record)
     except Exception:  # health: allow BLE001 -- never log transport exceptions containing credentials/evidence
         record['reason'] = 'assessment_error'
     record['latency_ms'] = round((time.monotonic() - started) * 1000)

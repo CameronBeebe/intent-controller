@@ -30,18 +30,23 @@ DEFAULT_JUDGE_MODEL = 'jev-1.14.0'
 
 def arm_config(arm: str, judge_model: str) -> dict[str, Any]:
     use_aux = arm in ('D0-aux', 'D-aux')
-    use_judge = arm in ('D', 'D0', 'D0-aux', 'D-aux')
-    return {
+    use_cascade = arm in ('D0-cascade', 'D-cascade')
+    use_judge = arm in ('D', 'D0', 'D0-aux', 'D-aux', 'D0-cascade', 'D-cascade')
+    provider = 'cascade' if use_cascade else 'auxiliary' if use_aux else 'typesafe'
+    cfg: dict[str, Any] = {
         'enabled': arm != 'A',
-        'provider': 'auxiliary' if use_aux else 'typesafe',
+        'provider': provider,
         'model': ('anthropic/claude-haiku-5.5' if use_aux and judge_model == DEFAULT_JUDGE_MODEL else judge_model),
         'judge_enabled': use_judge,
         'semantic_continuation': use_judge,
         'max_continuations': 3 if use_judge else 0,
         'max_assessments': None,
-        'feedback_interval': 0 if arm in ('D0', 'D0-aux') else 2,
+        'feedback_interval': 0 if arm in ('D0', 'D0-aux', 'D0-cascade') else 2,
         'stagnation_threshold': 3,
     }
+    if use_cascade:
+        cfg['auditor_model'] = 'anthropic/claude-haiku-5.5'
+    return cfg
 
 
 def workspace_digest(ws: Path) -> dict[str, str]:
