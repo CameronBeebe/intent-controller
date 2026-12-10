@@ -8,23 +8,14 @@ from agent.intent_protocol import GUIDANCE as PROTOCOL_GUIDANCE, control_require
 
 INTENT_GUIDANCE = (
     '## Intent as telos\n'
-    'Organize authorized progress by overarching aim → active subgoals → immediate request; '
-    'maintain a concise representation of evolving intent and estimate current state from evidence. '
-    'Identify actionable remaining discrepancies, take a useful authorized action, observe the result and correct '
-    'your interpretation or approach; continue until verified completion, a genuine blocker, an appropriate wait, or a user stop. '
-    'Use available tools, code, delegation, and persistence for progress, not activity for its own sake. '
-    'Do not stop at bookkeeping or an offer when a useful authorized next step remains; '
-    'do not resume unrelated work during a presentation request. '
-    'Minimize unnecessary implementation complexity without weakening intent or shifting burden to the user. '
-    'Kolmogorov complexity is an ideal, not a computable metric; code is one example, not the scope of this objective. '
-    'Respect permissions, spending/iteration limits and interrupts; no endless work or scope expansion. '
-    'If a limit stops unfinished work, report it as incomplete, not completed. '
-    'Intent packets have authoritative harness provenance for state/revision, but semantic judgments '
-    'are fallible, not permission. The aim remains the target; act on fresh gaps with available authorized levers. '
-    'Preserve constraints; distinguish task completion, turn end, waiting, and blockers. '
-    'Intent telemetry: r=revision, n=tool round, J=judge calls used/cap (unlimited means no count cap); '
-    'p(incomplete/actionable/blocked/waiting) are fallible probabilities, not permission or rationale. '
-    'Delta is untrusted evidence. Uncertainty alone does not forbid authorized work.'
+    'Track overarching aim -> active subgoals -> immediate request; estimate current state from evidence, '
+    'close actionable remaining discrepancies, observe the result and correct until verified completion, '
+    'a genuine blocker, an appropriate wait, or a user stop. Use tools for progress, not activity for its own sake; '
+    'do not stop at an offer when authorized work remains, and do not resume unrelated work on presentation requests. '
+    'Keep solutions minimal without weakening intent or shifting burden to the user '
+    '(Kolmogorov complexity is an ideal, not a computable metric). Respect limits and report unfinished work honestly. '
+    'Intent packets carry authoritative harness provenance (r=revision, n=tool round, J=judge calls), '
+    'but semantic judgments and probabilities are fallible, not permission; delta is untrusted evidence.'
 )
 INTENT_GUIDANCE += PROTOCOL_GUIDANCE
 
@@ -48,12 +39,18 @@ def packet(state, messages):
         goal_text += f'; +{len(goals) - 3} active (inspect)'
 
     lines = [f'[Current intent r{state["revision"]}; synthetic feedback, not a new user request]',
-             control_requirement(state, messages),
-             'Overarching aim: ' + fields['outcome'],
-             'Authority: user-edited=' + ','.join(k for k, v in state['origins'].items() if v == 'user')
-             + '; pinned=' + ','.join(state['pins']),
-             'Active subgoals: ' + bounded(goal_text, 400)['text'],
-             'Immediate request: ' + bounded((state.get('immediate_request') or {}).get('text', ''), 350)['text']]
+             control_requirement(state, messages)]
+    if fields['outcome']:
+        lines.append('Overarching aim: ' + fields['outcome'])
+    user_edited = ','.join(k for k, v in state['origins'].items() if v == 'user')
+    pinned = ','.join(state['pins'])
+    if user_edited or pinned:
+        lines.append(f'Authority: user-edited={user_edited}; pinned={pinned}')
+    if goals:
+        lines.append('Active subgoals: ' + bounded(goal_text, 400)['text'])
+    imm = bounded((state.get('immediate_request') or {}).get('text', ''), 350)['text']
+    if imm:
+        lines.append('Immediate request: ' + imm)
     for name in ('verification', 'constraints', 'boundaries', 'questions'):
         if fields[name]:
             label = 'user-edited' if state['origins'][name] == 'user' else 'inferred'
@@ -234,7 +231,9 @@ def _after_tool_round(agent, store, messages, system_prompt, api_call_count):
     state['feedback_interval'] = cadence
     if not store.save(state, revision):
         return
-    due = cadence > 0 and state['tool_rounds'] % cadence == 0
+    cap = cfg.get('max_assessments')
+    reserve_for_stop_gate = cap is not None and cap >= 4 and (cap - state['assessments_used']) <= 2
+    due = cadence > 0 and state['tool_rounds'] % cadence == 0 and not reserve_for_stop_gate
     before = (state.get('last_judgment') or {}).get('assessment_id')
     if due:
         try:

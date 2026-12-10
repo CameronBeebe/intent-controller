@@ -85,6 +85,15 @@ def test_continue_now_dominance_margin_avoids_brittle_deadzone():
     amb = decide_control_mode(_answers(evidence=0.92, incomplete=0.80, actionable=0.80, blocked=0.45, waiting=0.05))
     assert amb['decision'] == 'UNCERTAIN'
 
+    # Strong incompletion rescue: evidence=0.89, complete=0.03, incomplete=0.94, actionable=0.74, blocked=0.39 -> CONTINUE_NOW!
+    rescue = decide_control_mode(_answers(evidence=0.89, complete=0.03, incomplete=0.94, actionable=0.74, blocked=0.39, waiting=0.40))
+    assert rescue['decision'] == 'CONTINUE_NOW'
+    assert rescue['coherent'] is True
+
+    # Low actionable (0.60) or non-zero complete (0.35) does NOT trigger rescue branch.
+    low_act = decide_control_mode(_answers(evidence=0.89, complete=0.03, incomplete=0.94, actionable=0.60, blocked=0.30, waiting=0.20))
+    assert low_act['decision'] == 'UNCERTAIN'
+
 
 def test_frechet_hoeffding_fidelity_bounds_invariants():
     b = fidelity_bounds({'coverage': {'noul': 0.6}, 'consistent': {'noul': 0.6}, 'unsupported': {'noul': 0.4}})
@@ -280,3 +289,157 @@ def test_initial_blank_outcome_cannot_authorize_actions_or_disarm_controller(har
     state = IntentStore(h.agent._session_db, h.agent.session_id).read()
     assert state is not None and state['actor_initialized'] is True
     assert state['fields']['outcome'] == PROPOSAL['fields']['outcome']
+
+
+def test_session_evidence_ledger_pins_specs_tracks_artifacts_and_preserves_test_tail():
+    from agent.intent_evidence import build_session_evidence, compact_subgoals
+
+    long_unittest = ('test_case_ok ... ok\n' * 120) + '\nRan 120 tests in 0.012s\n\nOK\n'
+    calls = {
+        'c1': {'name': 'read_file', 'arguments': json.dumps({'path': '/proj/SPEC.md'})},
+        'c2': {'name': 'write_file', 'arguments': json.dumps({'path': '/proj/a.py'})},
+        'c3': {'name': 'patch', 'arguments': json.dumps({'path': '/proj/b.py'})},
+        'c4': {'name': 'terminal', 'arguments': json.dumps({'command': 'python3 -m unittest -v'})},
+        'c5': {'name': 'read_file', 'arguments': json.dumps({'path': '/proj/c.py'})},
+        'c6': {'name': 'read_file', 'arguments': json.dumps({'path': '/proj/d.py'})},
+        'c7': {'name': 'read_file', 'arguments': json.dumps({'path': '/proj/e.py'})},
+        'c8': {'name': 'read_file', 'arguments': json.dumps({'path': '/proj/f.py'})},
+        'c9': {'name': 'read_file', 'arguments': json.dumps({'path': '/proj/g.py'})},
+        'c10': {'name': 'read_file', 'arguments': json.dumps({'path': '/proj/h.py'})},
+        'ic': {'name': 'intent_control', 'arguments': '{}'},
+    }
+    msgs = [
+        {'role': 'tool', 'tool_call_id': 'ic', 'content': '{"accepted": true}'},
+        {'role': 'tool', 'tool_call_id': 'c1', 'content': json.dumps({'content': '# SPEC\nMust preserve legacy_api.py', 'total_lines': 2})},
+        {'role': 'tool', 'tool_call_id': 'c2', 'content': json.dumps({'verified': True})},
+        {'role': 'tool', 'tool_call_id': 'c3', 'content': json.dumps({'diff': '--- a/b.py'})},
+        {'role': 'tool', 'tool_call_id': 'c4', 'content': json.dumps({'exit_code': 0, 'output': long_unittest})},
+        *[{'role': 'tool', 'tool_call_id': f'c{i}', 'content': json.dumps({'content': f'file {i}', 'total_lines': 1})} for i in range(5, 11)],
+    ]
+    ev = build_session_evidence(msgs, calls, recent_limit=6)
+    assert ev['artifacts']['total_tool_calls'] == 10
+    assert ev['artifacts']['files_modified'] == ['/proj/a.py', '/proj/b.py']
+    assert '/proj/SPEC.md' in ev['artifacts']['files_read']
+    assert ev['artifacts']['terminal_runs'] == 1
+    assert ev['artifacts']['last_exit_code'] == 0
+    assert len(ev['tool_ledger']) == 10
+    assert len(ev['tool_results']) == 6
+    assert ev['omitted_tool_results'] == 4
+    # SPEC.md scrolled out of tool_results[-6:] and must be pinned!
+    assert len(ev['pinned_specs']) == 1
+    assert 'legacy_api.py' in ev['pinned_specs'][0]['text']
+    # Terminal verification also scrolled out of tool_results[-6:] and must retain its OK tail!
+    assert ev['latest_verification'] is not None
+    assert ev['latest_verification']['exit_code'] == 0
+    assert 'Ran 120 tests' in ev['latest_verification']['output'] and 'OK' in ev['latest_verification']['output']
+
+    # compact_subgoals strips duplicated user source payloads.
+    raw_sg = [{'id': 'sg-1', 'text': 'Fix parser', 'status': 'active', 'origin': 'inferred',
+               'sources': [{'anchor': 'u1', 'text': 'huge ' * 400}]}]
+    compacted = compact_subgoals(raw_sg)
+    assert compacted == [{'id': 'sg-1', 'text': 'Fix parser', 'status': 'active', 'origin': 'inferred'}]
+
+
+def test_budget_evidence_trims_instructions_before_slashing_tool_results():
+    env = {
+        'intent': {'outcome': 'Fix bugs'},
+        'instructions': {'text': 'sys ' * 2000, 'omitted_chars': 0},
+        'candidate': {'text': 'cand ' * 1500, 'omitted_chars': 0},
+        'tool_ledger': [{'seq': i, 'tool': 'read_file', 'target': f'f{i}.py', 'status': 'ok', 'summary': 'ok'} for i in range(1, 7)],
+        'artifacts': {'total_tool_calls': 6, 'files_modified': ['a.py']},
+        'tool_results': [{'call': 'terminal', 'text': 'Ran 10 tests OK ' + ('x' * 500)} for _ in range(6)],
+    }
+    assert len(json.dumps(env).encode()) > 12000
+    trimmed = budget_evidence(env, max_bytes=12000)
+    assert len(json.dumps(trimmed).encode()) <= 12000
+    # Instructions & candidate trimmed first; all 6 tool_results preserved!
+    assert trimmed['budget_trimmed'] == ['instructions', 'candidate']
+    assert len(trimmed['tool_results']) == 6
+    assert len(trimmed['tool_ledger']) == 6
+
+
+def test_intent_guidance_prompt_overhead_stays_compact():
+    from agent.intent_feedback import INTENT_GUIDANCE
+    assert len(INTENT_GUIDANCE) < 2600
+
+
+def test_productive_multistep_tool_rounds_do_not_falsely_escalate_shift_approach():
+    state = empty_state()
+    state['revision'] = 1
+    for rd in range(1, 6):
+        state['tool_rounds'] = rd
+        rec = {
+            'revision': 1, 'round': rd, 'status': 'available', 'decision': 'CONTINUE_NOW',
+            'coherence': {'coherent': True, 'reason': 'dominant_mode'},
+            'answers': _answers(incomplete=0.90, actionable=0.90),
+        }
+        dyn = update_control_dynamics(state, rec, tool_fingerprint=f'fp-step-{rd}', stagnation_threshold=3)
+        assert dyn['escalate'] is False, f'false SHIFT_APPROACH on productive step {rd}'
+        assert dyn['stagnation_integral'] <= 1
+
+
+def test_presentation_update_allows_omitted_fields():
+    from agent.intent_attractor_updates import IntentUpdate
+    parsed = IntentUpdate.parse({'update_type': 'presentation'})
+    assert parsed.update_type == 'presentation'
+    assert parsed.fields == {}
+    assert parsed.operations == []
+
+
+def test_consecutive_repairs_reset_after_valid_commit_and_steer_does_not_burn_budget(harness):
+    from unittest.mock import patch
+    from tests.agent.test_intent_protocol import PROPOSAL, call, declaration
+    from tests.agent.test_run_agent import _mock_response
+
+    h = harness
+    h.probabilities.append({'complete': 0.99, 'evidence': 0.95})
+    h.agent.client.chat.completions.create.side_effect = [
+        # 1) Missing create -> repair #1 (consecutive=1)
+        _mock_response(tool_calls=[call('terminal', {'command': 'echo hi'}, 'c0')]),
+        # 2) Valid create -> commits cleanly, resets consecutive_repairs=0!
+        _mock_response(tool_calls=[declaration(0, mode='create', transition='act', proposal=PROPOSAL),
+                                  call('terminal', {'command': 'echo hi'}, 'c1')]),
+        # 3) Forgot transition=finish -> repair #2 (consecutive=1 <= REPAIR_LIMIT)
+        _mock_response(content='Done without finish declaration.'),
+        # 4) Forgot transition=finish again -> repair #3 (consecutive=2 <= REPAIR_LIMIT!)
+        _mock_response(content='Still forgot finish declaration.'),
+        # 5) Valid retain+finish -> commits cleanly, resets consecutive_repairs=0!
+        _mock_response(tool_calls=[declaration(1, mode='retain', transition='finish')]),
+        _mock_response(content='Verified and finished cleanly.'),
+    ]
+    with patch('tools.calls.handle_function_call', return_value='ok'):
+        res = h.agent.run_conversation('Run echo hi and finish.')
+    assert not res['failed']
+    assert h.agent._intent_protocol_repairs == 3
+    assert h.agent._intent_consecutive_repairs == 0
+
+
+def test_tool_round_reserves_final_assessment_slots_for_completion_stop_gate(harness):
+    from unittest.mock import patch
+    from hermes_cli.config import atomic_config_write
+    from tests.agent.test_intent_protocol import PROPOSAL, call, declaration
+    from tests.agent.test_run_agent import _mock_response
+
+    h = harness
+    # max_assessments=4: 1 reconciliation + 1 tool_round + 2 reserved for completion -> 2nd tool_round skipped!
+    h.config['agent']['intent_attractor'].update({'max_assessments': 4, 'feedback_interval': 1})
+    atomic_config_write(h.home / 'config.yaml', h.config)
+    h.probabilities.extend([
+        {'incomplete': 0.95, 'actionable': 0.95, 'evidence': 0.95},
+        {'complete': 0.99, 'evidence': 0.95},
+    ])
+    h.agent.client.chat.completions.create.side_effect = [
+        _mock_response(tool_calls=[declaration(0, mode='create', transition='act', proposal=PROPOSAL),
+                                  call('terminal', {'command': 'echo step1'}, 'c1')]),
+        _mock_response(tool_calls=[call('terminal', {'command': 'echo step2'}, 'c2')]),
+        _mock_response(tool_calls=[declaration(1, mode='retain', transition='finish')]),
+        _mock_response(content='Finished with stop gate intact.'),
+    ]
+    with patch('tools.calls.handle_function_call', side_effect=['step1 ok', 'step2 ok']):
+        res = h.agent.run_conversation('Run step1 and step2 and verify.')
+    assert not res['failed']
+    # Round 1 ran tool_round, Round 2 skipped to reserve 2 slots, then completion stop gate ran!
+    phases = [json.loads(p['state'])['phase'] for p in h.payloads]
+    assert phases == ['tool_round', 'completion']
+    state = IntentStore(h.agent._session_db, h.agent.session_id).read()
+    assert state is not None and state['decision'] == 'DONE'

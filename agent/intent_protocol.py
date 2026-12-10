@@ -16,27 +16,28 @@ from agent.intent_attractor_updates import EXTRACTION_PROMPT, IntentUpdate, UPDA
 
 NAME = 'intent_control'
 REPAIR_LIMIT = 2
+MAX_TOTAL_REPAIRS = 8
+_ASYNC_RECONCILE_REASONS = frozenset({
+    'user input changed during inference; reconcile before acting',
+    'intent changed during final assessment; reconcile current revision',
+})
 GUIDANCE = (
     '\n## Required actor intent protocol v2\n'
-    'Before first tools OR final text, call intent_control(mode=create, proposal=...). '
-    'For each new user input, use mode=update with a proposal, even for presentation-only requests. '
-    'Use the checkpoint revision and at most one control per response. '
-    'With tools: transition=act; control may accompany them or precede them alone. '
-    'Unchanged tool batches inherit the revision frozen before inference: no repeated retain. '
-    'Before final text: call transition=finish (or wait/blocked), WITHOUT other tools; '
-    'then send the answer after its receipt. Use mode=retain without a proposal if already reconciled; '
-    'otherwise combine create/update and finish in one control. '
-    'Protocol errors reject the entire batch; retry needed actions with transition=act. '
-    'You own the working interpretation. Valid updates apply directly; manual fields/pins, '
-    'provenance and revision fences govern. accepted is structural application, not permission. '
-    'Jev advice cannot veto interpretation; finish is independently assessed against actual outcomes.\n'
+    'Before first tools or final text, call intent_control(mode=create, proposal=...). '
+    'On each new user input, call mode=update with a proposal (even presentation-only). '
+    'Use checkpoint revision, at most one control per response. '
+    'With tools: transition=act (unchanged tool batches inherit the revision; no repeated retain). '
+    'Before final text: call transition=finish|wait|blocked WITHOUT other tools, then reply after receipt '
+    '(mode=retain without proposal if already reconciled). Rejected batches run nothing; retry with transition=act. '
+    'Valid updates apply directly; manual fields/pins, provenance and revision fences govern; '
+    'accepted is structural, not permission; Jev advice cannot veto interpretation.\n'
     + EXTRACTION_PROMPT
 )
 
 
 def tool_schema():
     return {'type': 'function', 'function': {
-        'name': NAME, 'description': 'Declare initial intent, reconcile changed user input, or explicitly finish/wait/blocked. Unchanged tool batches inherit pre-inference intent; no repeated retain needed. Not authorization.',
+        'name': NAME, 'description': 'Declare/update session intent or finish/wait/blocked. Unchanged tool batches inherit revision. Not permission.',
         'parameters': {'type': 'object', 'additionalProperties': False,
             'required': ['revision', 'mode', 'transition'], 'properties': {
                 'revision': {'type': 'integer', 'minimum': 0},
@@ -178,6 +179,7 @@ def begin(agent, messages):
     agent._intent_unavailable = False
     agent._intent_permit = None
     agent._intent_protocol_repairs = 0
+    agent._intent_consecutive_repairs = 0
     agent._intent_protocol_failed = False
     agent._intent_control_results = {}
     agent._intent_dispatch_revision = None
@@ -235,6 +237,24 @@ def reconciliation_required(state, messages):
             or state.get('source_recovery', {}).get('reconciliation_required', False))
 
 
+def _commit_receipt(state, mode, transition, record):
+    result = {'accepted': True, 'revision': state['revision'], 'transition': transition,
+              'next': (f'Before final text: intent_control(revision={state["revision"]}, mode=retain, transition=finish|wait|blocked), no other tools.'
+                       if transition == 'act' else 'Send final text now; no tools.'),
+              'fields': state['fields'],
+              'subgoals': [{k: g[k] for k in ('id', 'text', 'status')} for g in state.get('subgoals', [])],
+              'assessment': {'role': 'advisory', 'decision': record['decision'],
+                             'answers': record.get('answers') or {}} if record and record['delivery']['delivered'] else None}
+    user_origins = {k: v for k, v in state['origins'].items() if v == 'user'}
+    if state['pins']:
+        result['pins'] = state['pins']
+    if user_origins:
+        result['origins'] = user_origins
+    if mode == 'retain':
+        return {k: result[k] for k in ('accepted', 'revision', 'transition', 'next')}
+    return result
+
+
 def control_requirement(state, messages):
     """Tell the actor the next legal control, using authority rather than Jev status."""
     revision = state['revision']
@@ -243,13 +263,19 @@ def control_requirement(state, messages):
     elif reconciliation_required(state, messages):
         mode = 'update'
     else:
-        return (f'Before final text: intent_control(revision={revision}, mode=retain, transition=finish '
-                'or wait/blocked), without other tools. Unchanged tools need no control.')
-    return (f'Before tools or final text: intent_control(revision={revision}, mode={mode}, proposal=...). '
-            'Use transition=act with tools, or finish without tools then answer. '
-            + ('Reconcile the current user request with the saved interpretation; choose the proposal '
-               'update_type from real user evidence. Preserve manual fields/pins and applicable user constraints.' if mode == 'update'
-               else 'Initial task: proposal update_type=replacement with all five fields.'))
+        return f'Before final text: intent_control(revision={revision}, mode=retain, transition=finish|wait|blocked), no other tools.'
+    if mode == 'update':
+        return (
+            f'REQUIRED FIRST: call intent_control(revision={revision}, mode=update, transition=act|finish, '
+            'proposal={update_type, fields, operations?}) (use fields={} with no operations for presentation/ambiguous). '
+            'Reconcile the current user request with the saved interpretation; preserve manual fields/pins and constraints.'
+        )
+    return (
+        f'REQUIRED BEFORE ANY OTHER TOOL OR REPLY: call intent_control(revision={revision}, mode=create, '
+        'transition="act", proposal={"update_type": "replacement", "fields": {"outcome": "...", '
+        '"verification": "...", "constraints": "...", "boundaries": "...", "questions": ""}}) '
+        '(alone or in the same batch as your first tools; use transition="finish" without other tools if replying directly).'
+    )
 
 
 def commit(agent, args, messages):
@@ -315,19 +341,9 @@ def commit(agent, args, messages):
         raise ValueError('interrupted after applying interpretation')
     agent._intent_consumed_revision = state['revision']
     agent._intent_permit = (state['revision'], transition)
+    agent._intent_consecutive_repairs = 0
     notify(agent, state)
-    result = {'accepted': True, 'revision': state['revision'], 'transition': transition,
-            'next': (f'Unchanged tools need no control. Before final text call intent_control(revision={state["revision"]}, '
-                     'mode=retain, transition=finish or wait/blocked), without other tools.'
-                     if transition == 'act' else 'Send the final text now; no tools.'),
-            'fields': state['fields'], 'pins': state['pins'],
-            'origins': state['origins'],
-            'subgoals': [{k: g[k] for k in ('id', 'text', 'status')} for g in state.get('subgoals', [])],
-            'assessment': {'role': 'advisory', 'decision': record['decision'],
-                           'answers': record.get('answers') or {}} if record and record['delivery']['delivered'] else None}
-    if mode == 'retain':
-        return {k: result[k] for k in ('accepted', 'revision', 'transition', 'next')}
-    return result
+    return _commit_receipt(state, mode, transition, record)
 
 
 def dispatch_error(agent, name):
@@ -381,19 +397,28 @@ def reject(agent, message, messages, reason):
     from agent.message_metadata import append_message
     from agent.turn_tool_round import stage_tool_call_message
     calls = message.tool_calls or []
+    state = agent._intent_attractor.read()
+    fix_hint = control_requirement(state, messages) if state else ''
+    if state and reason == 'presentation/ambiguous cannot change fields or operations':
+        fix_hint = (
+            f'For presentation/ambiguous, pass empty fields with no operations: '
+            f'intent_control(revision={state["revision"]}, mode="update", transition="finish", '
+            f'proposal={{"update_type": "presentation", "fields": {{}}}}).'
+        )
     if calls:
         row, _ = stage_tool_call_message(agent, assistant_message=message, finish_reason='tool_calls', messages=messages)
         append_message(messages, row)
         for tc in calls:
             append_message(messages, {'role': 'tool', 'name': tc.function.name,
                 'tool_call_id': tc.id, 'content': json.dumps({'error': 'intent_protocol', 'reason': reason,
-                                                          'executed': False})})
+                                                          'executed': False, 'required_next': fix_hint})})
     else:
         append_message(messages, {'role': 'assistant', 'content': message.content or 'No intent declaration.'})
     agent._intent_permit = None
     agent._intent_protocol_repairs += 1
+    if reason not in _ASYNC_RECONCILE_REASONS:
+        agent._intent_consecutive_repairs = getattr(agent, '_intent_consecutive_repairs', 0) + 1
     agent._intent_final_declared = False
-    state = agent._intent_attractor.read()
     state['protocol'] = {'version': 2, 'owner': 'actor', 'status': 'repair_required',
                          'reason': reason, 'repairs': agent._intent_protocol_repairs}
     store = agent._intent_attractor
@@ -410,7 +435,9 @@ def reject(agent, message, messages, reason):
             from agent.prompt_builder import steer_user_row
             append_message(messages, steer_user_row(steer_text))
     publish(agent, messages, state)
-    if agent._intent_protocol_repairs > REPAIR_LIMIT or agent.iteration_budget.remaining <= 0:
+    if (getattr(agent, '_intent_consecutive_repairs', 0) > REPAIR_LIMIT
+            or agent._intent_protocol_repairs > MAX_TOTAL_REPAIRS
+            or agent.iteration_budget.remaining <= 0):
         agent._intent_protocol_failed = True
         return 'break'
     return 'continue'
