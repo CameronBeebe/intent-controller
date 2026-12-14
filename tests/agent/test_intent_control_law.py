@@ -503,3 +503,13 @@ def test_retain_with_proposal_reports_explicit_omit_proposal_error(harness):
     with pytest.raises(ValueError, match='mode=retain must omit proposal'):
         commit(h.agent, {'revision': 2, 'mode': 'retain', 'transition': 'finish', 'proposal': PROPOSAL},
                [{'role': 'user', 'content': 'hi'}])
+
+
+def test_extract_json_object_handles_prose_fences_and_trailing_braces():
+    from agent.intent_attractor_judge import _extract_json_object
+
+    raw = 'Audit result:\n```json\n{"unmet_requirements": ["missing {test}"], "evidence": 0.9}\n```\nNote: {extra}'
+    parsed = _extract_json_object(raw)
+    assert parsed == {'unmet_requirements': ['missing {test}'], 'evidence': 0.9}
+    with pytest.raises(ValueError, match='auxiliary_judge_no_json_object'):
+        _extract_json_object('no json here')

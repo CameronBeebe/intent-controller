@@ -125,7 +125,12 @@ def _reconstruct_intent_state(prefix: list[dict[str, Any]]) -> dict[str, Any]:
     sources = []
     for i, m in enumerate(prefix):
         if is_real_user(m):
-            sources.append({'anchor': _anchor(m, i), **source_content(m.get('content'))})
+            raw = m.get('content')
+            if isinstance(raw, str):
+                entry = {'anchor': _anchor(m, i), **bounded(raw, _USER_TEXT_LIMIT)}
+            else:
+                entry = {'anchor': _anchor(m, i), **source_content(raw)}
+            sources.append(entry)
     return {'origin': 'reconstructed', 'total_sources': len(sources), 'sources': sources[-8:]}
 
 
