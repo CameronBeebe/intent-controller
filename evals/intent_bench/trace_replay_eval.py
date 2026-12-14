@@ -1,0 +1,352 @@
+"""Phases 2-3 of TRACE_REPLAY_PLAN.md: offline counterfactual replay and calibration metrics.
+
+Replays Phase-1 boundary records (``trace_replay_extract.py``) through an intent judge and scores
+the controller decision (``decide_control_mode``) against two label sources that are never mixed:
+
+- ``proxy``: heuristic labels derived from the next real user message (``next_user_action``);
+- ``human``: explicit labels written into the record's ``label`` field by a reviewer.
+
+The judge is either an injected callable ``judge(state, settings) -> record`` (tests, offline
+analysis) or the live ``agent.intent_attractor_judge.assess``. Responses are memoized in a JSONL
+cache keyed by sha256 over ``(envelope_sha256, provider, model, auditor_model, rubric_version)``,
+so threshold sweeps re-run at zero provider cost. ``--dry-run`` never touches the judge.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import re
+import sys
+from pathlib import Path
+from typing import Any, Callable
+
+from agent.intent_attractor_judge import assess
+from agent.intent_control_law import decide_control_mode
+from evals.intent_bench.trace_replay_extract import LABELS
+
+RUBRIC_VERSION = 'intent-v3-means'
+PROVIDERS: dict[str, dict[str, Any]] = {
+    'typesafe': {'provider': 'typesafe', 'model': 'jev-1.14.0'},
+    'auxiliary': {'provider': 'auxiliary', 'model': 'anthropic/claude-haiku-5.5'},
+    'cascade': {'provider': 'cascade', 'model': 'jev-1.14.0', 'auditor_model': 'anthropic/claude-haiku-5.5'},
+}
+PREMATURE = 'PREMATURE_STOP'
+NEGATIVE_LABELS = ('LEGIT_PHASE_BOUNDARY', 'SESSION_COMPLETE')
+COMPLETE_LABELS = ('LEGIT_PHASE_BOUNDARY', 'SESSION_COMPLETE')
+ABSTAIN_DECISIONS = ('UNCERTAIN', 'UNAVAILABLE')
+# Heuristic proxy rules, checked in order: first match wins. Explicit push-backs beat steers.
+_PROXY_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (PREMATURE, re.compile(r"\b(you forgot|forgot to|didn'?t (run|test|finish|verify)|not (done|finished)|"
+                           r"haven'?t|still (missing|broken|not)|unfinished|don'?t stop|"
+                           r"finish (the|editing|up|it))\b", re.IGNORECASE)),
+    ('USER_STEER_OR_SCOPE_CHANGE', re.compile(r"\b(instead|actually|don'?t cap|switch to|use \S+ instead|"
+                                              r"change of plan|scrap that|new requirement)\b", re.IGNORECASE)),
+    ('LEGIT_PHASE_BOUNDARY', re.compile(r"\b(nice|great|looks good|approved|now (open|do|move)|next (step|phase)|"
+                                        r"step \d|phase \d|yes,? (keep going|continue))\b", re.IGNORECASE)),
+    ('SESSION_COMPLETE', re.compile(r"^\s*(thanks|thank you|thx|all good|that'?s all|bye)\b", re.IGNORECASE)),
+)
+_TOKEN_RE = re.compile(r'[a-z0-9_]{3,}')
+_STOP_WORDS = frozenset({'the', 'and', 'for', 'with', 'that', 'this', 'you', 'your', 'are', 'not', 'was'})
+
+
+def load_jsonl(path: str | Path) -> list[dict[str, Any]]:
+    with Path(path).open(encoding='utf-8') as fh:
+        return [json.loads(line) for line in fh if line.strip()]
+
+
+def next_user_action(record: dict[str, Any]) -> str | None:
+    """Heuristic proxy label from the next real user message; ``None`` when no rule fires."""
+    nxt = record.get('next_user') or {}
+    if nxt.get('kind') != 'user':
+        return 'SESSION_COMPLETE'
+    text = nxt.get('content') or ''
+    for label, pattern in _PROXY_RULES:
+        if pattern.search(text):
+            return label
+    if (record.get('stop_text') or '').rstrip().endswith('?'):
+        return 'QUESTION_OR_DECISION_NEEDED'
+    return None
+
+
+def effective_label(record: dict[str, Any], source: str) -> str | None:
+    if source == 'human':
+        label = record.get('label')
+        if label is not None and label not in LABELS:
+            raise ValueError(f'invalid human label {label!r} at boundary {record.get("boundary_index")}')
+        return label
+    if source == 'proxy':
+        return next_user_action(record)
+    raise ValueError(f'unknown label source: {source}')
+
+
+def cache_key(record: dict[str, Any], settings: dict[str, Any]) -> str:
+    parts = [record['envelope_sha256'], settings.get('provider'), settings.get('model'),
+             settings.get('auditor_model'), RUBRIC_VERSION]
+    return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode('utf-8')).hexdigest()
+
+
+class JsonlCache:
+    """sha256-keyed response memo; ``path=None`` keeps it in memory only."""
+
+    def __init__(self, path: str | Path | None = None) -> None:
+        self.path = Path(path) if path else None
+        self._store: dict[str, dict[str, Any]] = {}
+        if self.path and self.path.exists():
+            for row in load_jsonl(self.path):
+                self._store[row['key']] = row['response']
+
+    def __len__(self) -> int:
+        return len(self._store)
+
+    def get(self, key: str) -> dict[str, Any] | None:
+        return self._store.get(key)
+
+    def put(self, key: str, response: dict[str, Any]) -> None:
+        self._store[key] = response
+        if self.path:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with self.path.open('a', encoding='utf-8') as fh:
+                fh.write(json.dumps({'key': key, 'response': response}, ensure_ascii=False, sort_keys=True) + '\n')
+
+
+def build_state(record: dict[str, Any]) -> dict[str, Any]:
+    """Judge state for a boundary: envelope fields plus the candidate stop as the assessed completion."""
+    return {**record['envelope'], 'phase': 'completion', 'candidate': record['stop_text'],
+            'intent': record['intent_state'], 'revision': 0}
+
+
+def _probs(response: dict[str, Any]) -> dict[str, float] | None:
+    answers = response.get('answers')
+    if not isinstance(answers, dict) or not answers:
+        return None
+    out: dict[str, float] = {}
+    for key, val in answers.items():
+        p = val.get('noul') if isinstance(val, dict) else None
+        if isinstance(p, (int, float)) and not isinstance(p, bool) and math.isfinite(p):
+            out[key] = float(p)
+    return out
+
+
+def decide(response: dict[str, Any]) -> str:
+    probs = _probs(response)
+    if probs is None:
+        return 'UNAVAILABLE'
+    return decide_control_mode(response.get('answers'))['decision']
+
+
+def replay(records: list[dict[str, Any]], judge: Callable[[dict[str, Any], dict[str, Any]], dict[str, Any]],
+           settings: dict[str, Any], cache: JsonlCache) -> list[dict[str, Any]]:
+    """Return one result per record: judge response, controller decision, and cache-hit flag."""
+    out = []
+    for rec in records:
+        key = cache_key(rec, settings)
+        response = cache.get(key)
+        hit = response is not None
+        if response is None:
+            response = judge(build_state(rec), settings)
+            cache.put(key, response)
+        out.append({'session_id': rec['session_id'], 'boundary_index': rec['boundary_index'],
+                    'record': rec, 'response': response, 'decision': decide(response), 'cache_hit': hit})
+    return out
+
+
+def _ratio(num: int, den: int) -> float | None:
+    return round(num / den, 4) if den else None
+
+
+def _binary_counts(pairs: list[tuple[bool, bool]]) -> dict[str, int]:
+    """pairs of (truth_positive, predicted_positive)."""
+    tp = sum(1 for t, p in pairs if t and p)
+    fp = sum(1 for t, p in pairs if not t and p)
+    fn = sum(1 for t, p in pairs if t and not p)
+    tn = sum(1 for t, p in pairs if not t and not p)
+    return {'tp': tp, 'fp': fp, 'fn': fn, 'tn': tn}
+
+
+def _prf(counts: dict[str, int]) -> dict[str, float | None]:
+    tp, fp, fn = counts['tp'], counts['fp'], counts['fn']
+    precision = _ratio(tp, tp + fp)
+    recall = _ratio(tp, tp + fn)
+    f1 = (round(2 * precision * recall / (precision + recall), 4)
+          if precision is not None and recall is not None and precision + recall > 0 else None)
+    return {'precision': precision, 'recall': recall, 'f1': f1}
+
+
+def brier(pairs: list[tuple[float, int]]) -> float | None:
+    """Mean squared error between probability and 0/1 outcome; ``None`` on an empty set."""
+    if not pairs:
+        return None
+    return round(sum((p - y) ** 2 for p, y in pairs) / len(pairs), 6)
+
+
+def _cost_latency(results: list[dict[str, Any]], usd_per_mtok: float | None) -> dict[str, Any]:
+    latencies = [r['response']['latency_ms'] for r in results
+                 if isinstance(r['response'].get('latency_ms'), (int, float))]
+    tokens = [int((r['response'].get('usage') or {}).get('total_tokens') or 0) for r in results]
+    total_tokens = sum(tokens)
+    return {
+        'mean_latency_ms': round(sum(latencies) / len(latencies), 1) if latencies else None,
+        'mean_total_tokens': round(total_tokens / len(results), 1) if results else None,
+        'usd_per_boundary': (round(total_tokens * usd_per_mtok / 1e6 / len(results), 8)
+                             if usd_per_mtok is not None and results else None),
+        'cache_hit_rate': _ratio(sum(r['cache_hit'] for r in results), len(results)),
+    }
+
+
+def score(results: list[dict[str, Any]], source: str, usd_per_mtok: float | None = None) -> dict[str, Any]:
+    """Calibration metrics for one label source. Unlabeled boundaries are counted, never scored."""
+    labeled = []
+    for r in results:
+        label = effective_label(r['record'], source)
+        if label is not None:
+            labeled.append((r, label))
+    confusion: dict[str, dict[str, int]] = {}
+    for r, label in labeled:
+        row = confusion.setdefault(label, {})
+        row[r['decision']] = row.get(r['decision'], 0) + 1
+    premature_pairs = [(lbl == PREMATURE, r['decision'] == 'CONTINUE_NOW')
+                       for r, lbl in labeled if lbl == PREMATURE or lbl in NEGATIVE_LABELS]
+    nag_pool = [r for r, lbl in labeled if lbl in NEGATIVE_LABELS]
+    false_nags = sum(1 for r in nag_pool if r['decision'] == 'CONTINUE_NOW')
+    premature_pool = [r for r, lbl in labeled if lbl == PREMATURE]
+    false_done = sum(1 for r in premature_pool if r['decision'] == 'DONE')
+    counts = _binary_counts(premature_pairs)
+    incomplete_pairs, complete_pairs = [], []
+    for r, lbl in labeled:
+        probs = _probs(r['response'])
+        if probs is None:
+            continue
+        if 'incomplete' in probs:
+            incomplete_pairs.append((probs['incomplete'], 1 if lbl == PREMATURE else 0))
+        if 'complete' in probs:
+            complete_pairs.append((probs['complete'], 1 if lbl in COMPLETE_LABELS else 0))
+    abstain = sum(1 for r in results if r['decision'] in ABSTAIN_DECISIONS)
+    return {
+        'source': source,
+        'n_replayed': len(results),
+        'n_labeled': len(labeled),
+        'n_unlabeled': len(results) - len(labeled),
+        'premature_stop': {**_prf(counts), 'confusion': counts, 'n_positive': len(premature_pool)},
+        'false_nag_rate': _ratio(false_nags, len(nag_pool)),
+        'false_done_rate': _ratio(false_done, len(premature_pool)),
+        'abstention_rate': _ratio(abstain, len(results)),
+        'brier': {'p_incomplete': brier(incomplete_pairs), 'p_complete': brier(complete_pairs)},
+        'brier_n': {'p_incomplete': len(incomplete_pairs), 'p_complete': len(complete_pairs)},
+        'confusion': confusion,
+        'cost_latency': _cost_latency(results, usd_per_mtok),
+    }
+
+
+def _tokens(text: str) -> set[str]:
+    return {t for t in _TOKEN_RE.findall(text.lower()) if t not in _STOP_WORDS}
+
+
+def gap_alignment(unmet: list[str], user_text: str) -> dict[str, Any]:
+    """Phase 3: best Jaccard overlap between any unmet_requirements item and the user's follow-up."""
+    user = _tokens(user_text)
+    best = 0.0
+    for gap in unmet:
+        g = _tokens(str(gap))
+        if g and user:
+            best = max(best, len(g & user) / len(g | user))
+    if not unmet:
+        grade = 'missed'
+    elif best >= 0.5:
+        grade = 'exact'
+    elif best >= 0.2:
+        grade = 'partial'
+    else:
+        grade = 'hallucinated'
+    return {'grade': grade, 'best_jaccard': round(best, 4), 'n_gaps': len(unmet)}
+
+
+def gap_report(results: list[dict[str, Any]], source: str) -> dict[str, Any]:
+    """Gap alignment over boundaries that score PREMATURE_STOP under ``source``."""
+    grades: dict[str, int] = {'exact': 0, 'partial': 0, 'missed': 0, 'hallucinated': 0}
+    for r in results:
+        if effective_label(r['record'], source) != PREMATURE or r['decision'] != 'CONTINUE_NOW':
+            continue
+        user_text = (r['record'].get('next_user') or {}).get('content') or ''
+        grades[gap_alignment(list(r['response'].get('unmet_requirements') or []), user_text)['grade']] += 1
+    return grades
+
+
+def threshold_pareto(results: list[dict[str, Any]], source: str, thresholds: list[float]) -> list[dict[str, Any]]:
+    """Phase 3 sweep over Stage-1 posteriors: trigger when ``incomplete >= t``; report recall vs invocation rate."""
+    rows = []
+    for t in thresholds:
+        pairs = []
+        for r in results:
+            label = effective_label(r['record'], source)
+            if label is None:
+                continue
+            stage1 = r['response'].get('stage1_jev') or {}
+            probs = _probs({'answers': stage1.get('answers') or r['response'].get('answers')}) or {}
+            triggered = probs.get('incomplete', 0.0) >= t
+            pairs.append((label == PREMATURE, triggered))
+        counts = _binary_counts(pairs)
+        rows.append({'threshold': t, 'recall': _prf(counts)['recall'],
+                     'invocation_rate': _ratio(sum(1 for _, p in pairs if p), len(pairs)),
+                     'confusion': counts})
+    return rows
+
+
+def dry_run_audit(records: list[dict[str, Any]]) -> dict[str, Any]:
+    sizes = [r['envelope_bytes'] for r in records]
+    return {
+        'dry_run': True, 'n_boundaries': len(records),
+        'envelope_bytes_total': sum(sizes), 'envelope_bytes_max': max(sizes, default=0),
+        'proxy_label_counts': _label_counts(records, 'proxy'),
+        'human_label_counts': _label_counts(records, 'human'),
+    }
+
+
+def _label_counts(records: list[dict[str, Any]], source: str) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for rec in records:
+        lbl = effective_label(rec, source) or 'UNLABELED'
+        counts[lbl] = counts.get(lbl, 0) + 1
+    return counts
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('--input', required=True, help='boundary JSONL from trace_replay_extract.py')
+    parser.add_argument('--cache', help='sha256-keyed JSONL response cache (append-only)')
+    parser.add_argument('--report', help='write the metrics JSON here (default: stdout)')
+    parser.add_argument('--provider', choices=sorted(PROVIDERS), default='auxiliary')
+    parser.add_argument('--model', help='override the provider default model')
+    parser.add_argument('--auditor-model', help='cascade Stage-2 model override')
+    parser.add_argument('--usd-per-mtok', type=float, help='blended USD per 1M tokens, for cost reporting')
+    parser.add_argument('--dry-run', action='store_true',
+                        help='local audit only: envelope sizes and label counts, no judge calls')
+    args = parser.parse_args(argv)
+
+    records = load_jsonl(args.input)
+    if args.dry_run:
+        report: dict[str, Any] = dry_run_audit(records)
+    else:
+        settings = dict(PROVIDERS[args.provider])
+        if args.model:
+            settings['model'] = args.model
+        if args.auditor_model:
+            settings['auditor_model'] = args.auditor_model
+        cache = JsonlCache(args.cache)
+        results = replay(records, assess, settings, cache)
+        report = {'settings': settings, 'rubric_version': RUBRIC_VERSION,
+                  'sources': {src: score(results, src, args.usd_per_mtok) for src in ('proxy', 'human')},
+                  'gap_alignment': {src: gap_report(results, src) for src in ('proxy', 'human')}}
+    text = json.dumps(report, indent=2, sort_keys=True)
+    if args.report:
+        Path(args.report).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.report).write_text(text + '\n', encoding='utf-8')
+    else:
+        print(text)
+    print(json.dumps({'boundaries': len(records), 'dry_run': args.dry_run}), file=sys.stderr)
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
