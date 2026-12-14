@@ -137,8 +137,10 @@ def _assess_cascade(state, settings, q, assessment_questions, record):
                       reason='cascade_jev_then_trace_audit')
         if audit.get('unmet_requirements'):
             record['unmet_requirements'] = audit['unmet_requirements']
-    except Exception:  # health: allow BLE001 -- preserve Stage-1 Jev result if optional Stage-2 auditor fails
-        record['stage2_audit'] = {'status': 'unavailable', 'reason': 'assessment_error'}
+    except Exception as exc:  # health: allow BLE001 -- preserve Stage-1 Jev result if optional Stage-2 auditor fails
+        err_kind = 'parse_error' if isinstance(exc, (ValueError, json.JSONDecodeError)) else type(exc).__name__
+        record['reason'] = 'cascade_stage2_unavailable'
+        record['stage2_audit'] = {'status': 'unavailable', 'reason': 'assessment_error', 'error_type': err_kind}
 
 
 def assess(state, settings, assessment_questions=None):
