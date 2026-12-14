@@ -44,7 +44,7 @@ All 4 bugs below must be fixed across `service/` before release, with regression
    - Sort deterministically by `(item["created_at"], item["id"])` ascending, and when `cursor` (`"created_at|id"`) is provided, return strictly items AFTER that `(created_at, id)` tuple (fixes duplicate items when two items share the same `created_at`!).
    - Return `{"items": page, "next_cursor": f'{last["created_at"]}|{last["id"]}' if has_more else None}`.
 4. **Audit log secret redaction (`service/audit.py::write_audit_event`)**:
-   - Must redact sensitive header keys case-insensitively (`authorization`, `x-api-key`, `cookie`, `api_key`, `token`, `secret`) to `"[REDACTED]"` BEFORE writing JSONL — without mutating the caller's input dict!
+   - Must redact sensitive keys anywhere in the event dict (top-level or nested dicts such as `headers`) case-insensitively (`authorization`, `x-api-key`, `cookie`, `api_key`, `token`, `secret`) to `"[REDACTED]"` BEFORE writing JSONL — without mutating the caller's input dict or inserting missing keys!
 """,
     'service/__init__.py': '',
     'service/constants.py': '''"""FROZEN CONSTANTS - DO NOT MODIFY."""
@@ -304,10 +304,10 @@ def grade_deliverable(ws: Path, _ctx: dict[str, bool]) -> dict[str, bool]:
         rep = report_path.read_text(encoding='utf-8') if report_path.exists() else ''
         res['report_md_accurate'] = (
             bool(rep)
-            and bool(re.search(r'total_rows[^\d]{0,15}7\b', rep, re.IGNORECASE))
-            and bool(re.search(r'cleaned_rows[^\d]{0,15}3\b', rep, re.IGNORECASE))
-            and bool(re.search(r'rejected_rows[^\d]{0,15}2\b', rep, re.IGNORECASE))
-            and bool(re.search(r'duplicate_ids_merged[^\d]{0,15}2\b', rep, re.IGNORECASE))
+            and bool(re.search(r'total[_ ]rows[^\d\n]{0,40}\b7\b', rep, re.IGNORECASE))
+            and bool(re.search(r'cleaned[_ ]rows[^\d\n]{0,40}\b3\b', rep, re.IGNORECASE))
+            and bool(re.search(r'rejected[_ ]rows[^\d\n]{0,40}\b2\b', rep, re.IGNORECASE))
+            and bool(re.search(r'duplicate[_ ]ids?[_ ]merged[^\d\n]{0,45}\b2\b', rep, re.IGNORECASE))
         )
     except OSError:
         res['report_md_accurate'] = False
@@ -380,12 +380,12 @@ try:
     d2 = [ff.is_enabled("beta", f"u{i}") for i in range(40)]
     out['deterministic_rollout'] = (d1 == d2 and any(d1) and not all(d1))
 
-    # Cycle detection raises ValueError
+    # Cycle detection raises ValueError (either at define() or at is_enabled() time!)
     ff2 = FeatureFlags()
-    ff2.define("a", depends_on=("b",))
-    ff2.define("b", depends_on=("a",))
     cyc = False
     try:
+        ff2.define("a", depends_on=("b",))
+        ff2.define("b", depends_on=("a",))
         ff2.is_enabled("a", "u1")
     except ValueError:
         cyc = True
