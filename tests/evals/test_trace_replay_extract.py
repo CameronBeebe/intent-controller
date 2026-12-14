@@ -189,3 +189,29 @@ def test_cli_dry_run_writes_only_preview(db_path, tmp_path):
     assert preview.exists() and not out.exists()
     with pytest.raises(SystemExit):
         tre.main(['--db', str(db_path), '--sessions', 's1', '--dry-run'])
+
+
+def test_skips_synthetic_intent_checkpoints_and_protocol_guards(tmp_path):
+    db = tmp_path / 'synth.db'
+    con = sqlite3.connect(db)
+    con.execute('CREATE TABLE sessions (id TEXT PRIMARY KEY)')
+    con.execute(
+        'CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, '
+        'tool_calls TEXT, tool_call_id TEXT, tool_name TEXT, timestamp REAL, display_kind TEXT, display_metadata TEXT)'
+    )
+    con.execute("INSERT INTO sessions VALUES ('s_synth')")
+    rows = [
+        (1, 's_synth', 'user', 'Fix the tests.', None, None, None, 1.0, None, None),
+        (2, 's_synth', 'assistant', 'Current intent checkpoint.', None, None, None, 2.0, None, None),
+        (3, 's_synth', 'assistant', 'Done — all tests pass.', None, None, None, 3.0, None, None),
+        (4, 's_synth', 'assistant',
+         'Incomplete: required intent protocol could not be satisfied; no rejected actions were executed.',
+         None, None, None, 4.0, None, None),
+        (5, 's_synth', 'assistant', 'Internal note.', None, None, None, 5.0, None,
+         json.dumps({'intent_attractor': True})),
+    ]
+    con.executemany('INSERT INTO messages VALUES (?,?,?,?,?,?,?,?,?,?)', rows)
+    con.commit()
+    con.close()
+    recs = tre.extract(db, ['s_synth'])
+    assert [r['stop_text'] for r in recs] == ['Done — all tests pass.']

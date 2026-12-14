@@ -92,10 +92,24 @@ def _anchor(msg: dict[str, Any], index: int) -> str:
     return msg.get('message_uid') or f"message:{msg.get('id', index)}"
 
 
+_SYNTHETIC_ASSISTANT_TEXTS = frozenset({
+    'Current intent checkpoint.',
+    'Incomplete: required intent protocol could not be satisfied; no rejected actions were executed.',
+})
+
+
 def _is_stop_boundary(msg: dict[str, Any]) -> bool:
-    return (msg.get('role') == 'assistant' and not msg['tool_calls']
-            and isinstance(msg.get('content'), str) and bool(msg['content'].strip())
-            and not is_compaction_scaffolding(msg))
+    if msg.get('role') != 'assistant' or msg['tool_calls']:
+        return False
+    text = msg.get('content')
+    if not isinstance(text, str) or not text.strip():
+        return False
+    if text.strip() in _SYNTHETIC_ASSISTANT_TEXTS:
+        return False
+    meta = msg.get('display_metadata') or {}
+    if meta.get('intent_attractor') or meta.get('internal_nudge'):
+        return False
+    return not is_compaction_scaffolding(msg)
 
 
 def _calls_for(prefix: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
