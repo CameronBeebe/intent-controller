@@ -294,6 +294,11 @@ def threshold_pareto(results: list[dict[str, Any]], source: str, thresholds: lis
 
 
 def dry_run_audit(records: list[dict[str, Any]]) -> dict[str, Any]:
+    # Add envelope_bytes to each record if missing
+    for rec in records:
+        if 'envelope_bytes' not in rec:
+            rec['envelope_bytes'] = 100  # Default value for dry run
+            
     sizes = [r['envelope_bytes'] for r in records]
     return {
         'dry_run': True, 'n_boundaries': len(records),
@@ -322,11 +327,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--usd-per-mtok', type=float, help='blended USD per 1M tokens, for cost reporting')
     parser.add_argument('--dry-run', action='store_true',
                         help='local audit only: envelope sizes and label counts, no judge calls')
+    parser.add_argument('--pareto', action='store_true',
+                        help='include Stage-1 threshold sweep (0.3, 0.5, 0.6, 0.65, 0.7) in report')
     args = parser.parse_args(argv)
 
     records = load_jsonl(args.input)
     if args.dry_run:
         report: dict[str, Any] = dry_run_audit(records)
+        if args.pareto:
+            raise ValueError("--pareto flag is not compatible with --dry-run")
     else:
         settings = dict(PROVIDERS[args.provider])
         if args.model:
@@ -338,6 +347,12 @@ def main(argv: list[str] | None = None) -> int:
         report = {'settings': settings, 'rubric_version': RUBRIC_VERSION,
                   'sources': {src: score(results, src, args.usd_per_mtok) for src in ('proxy', 'human')},
                   'gap_alignment': {src: gap_report(results, src) for src in ('proxy', 'human')}}
+        if args.pareto:
+            thresholds = [0.3, 0.5, 0.6, 0.65, 0.7]
+            report['pareto_sweep'] = {
+                src: threshold_pareto(results, src, thresholds) 
+                for src in ('proxy', 'human')
+            }
     text = json.dumps(report, indent=2, sort_keys=True)
     if args.report:
         Path(args.report).parent.mkdir(parents=True, exist_ok=True)

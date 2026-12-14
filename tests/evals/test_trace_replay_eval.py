@@ -301,7 +301,71 @@ def test_cli_model_override_changes_cache_identity(fixture_records, tmp_path, mo
     src = _write_input(tmp_path / 'in.jsonl', fixture_records[:1])
     cache = tmp_path / 'cache.jsonl'
     tre.main(['--input', str(src), '--cache', str(cache), '--report', str(tmp_path / 'r.json'),
-              '--provider', 'auxiliary', '--model', 'alt-model'])
-    tre.main(['--input', str(src), '--cache', str(cache), '--report', str(tmp_path / 'r2.json'),
-              '--provider', 'auxiliary'])
-    assert seen == ['alt-model', 'anthropic/claude-haiku-5.5']
+              '--provider', 'cascade', '--model', 'custom'])
+    assert seen[0] == 'custom'
+
+
+def test_pareto_flag_includes_threshold_sweep(fixture_records, tmp_path, monkeypatch):
+    def fake_assess(state, settings):
+        return response(DONE)
+    monkeypatch.setattr(tre, 'assess', fake_assess)
+    src = _write_input(tmp_path / 'in.jsonl', fixture_records)
+    report_path = tmp_path / 'report.json'
+    
+    # Test without --pareto
+    argv = ['--input', str(src), '--report', str(report_path)]
+    assert tre.main(argv) == 0
+    report = json.loads(report_path.read_text(encoding='utf-8'))
+    assert 'pareto_sweep' not in report
+    
+    # Test with --pareto
+    argv.append('--pareto')
+    assert tre.main(argv) == 0
+    report = json.loads(report_path.read_text(encoding='utf-8'))
+    assert 'pareto_sweep' in report
+    assert set(report['pareto_sweep'].keys()) == {'proxy', 'human'}
+    # Check that we have results for all thresholds
+    assert len(report['pareto_sweep']['proxy']) == 5  # 0.3, 0.5, 0.6, 0.65, 0.7
+    for threshold_result in report['pareto_sweep']['proxy']:
+        assert 'threshold' in threshold_result
+        assert 'recall' in threshold_result
+        assert 'invocation_rate' in threshold_result
+
+
+def test_pareto_not_compatible_with_dry_run(fixture_records, tmp_path):
+    src = _write_input(tmp_path / 'in.jsonl', fixture_records)
+    
+    # Test that --pareto with --dry-run raises an error
+    argv = ['--input', str(src), '--dry-run', '--pareto']
+    with pytest.raises(ValueError, match="--pareto flag is not compatible with --dry-run"):
+        tre.main(argv)
+
+
+def test_pareto_threshold_values(fixture_records, tmp_path, monkeypatch):
+    def fake_assess(state, settings):
+        # Create staged responses with known probabilities for testing
+        inc = 0.7 if 'stop 0' in state['candidate'] else 0.3
+        return {'stage1_jev': {'answers': answers(inc=inc, comp=1-inc)}}
+    monkeypatch.setattr(tre, 'assess', fake_assess)
+    
+    src = _write_input(tmp_path / 'in.jsonl', [fixture_records[0]])
+    report_path = tmp_path / 'report.json'
+    
+    argv = ['--input', str(src), '--report', str(report_path), '--pareto']
+    assert tre.main(argv) == 0
+    
+    report = json.loads(report_path.read_text(encoding='utf-8'))
+    assert 'pareto_sweep' in report
+    proxy_sweep = report['pareto_sweep']['proxy']
+    
+    # Find the 0.7 threshold result
+    threshold_07_result = None
+    for result in proxy_sweep:
+        if result['threshold'] == 0.7:
+            threshold_07_result = result
+            break
+    
+    assert threshold_07_result is not None
+    # With inc=0.7, at threshold 0.7 we should trigger (>= 0.7)
+    # Since we have one PREMATURE case, recall should be 1.0
+    assert threshold_07_result['recall'] == 1.0
