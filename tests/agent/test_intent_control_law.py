@@ -477,13 +477,13 @@ def test_cascade_provider_fast_paths_jev_done_and_audits_suspicious_completion(h
     assert 'stage1_jev' in r_susp and 'stage2_audit' in r_susp
     assert decide_control_mode(r_susp['answers'])['decision'] == 'CONTINUE_NOW'
 
-    # Case 3: Stage 2 auditor error preserves Stage 1 Jev result cleanly (fail-safe).
+    # Case 3: Stage 2 auditor error preserves Stage 1 Jev result cleanly (fail-safe) with explicit reason.
     audit_mock.side_effect = RuntimeError('auditor_timeout')
     h.probabilities.append({'evidence': 0.85, 'complete': 0.10, 'incomplete': 0.90, 'actionable': 0.90})
     r_fb = judge.assess({'phase': 'completion', 'intent': {'outcome': 'fix'}}, cfg)
     assert r_fb['status'] == 'available'
-    assert r_fb['reason'] == 'cascade_jev_fast_path'
-    assert r_fb['stage2_audit'] == {'status': 'unavailable', 'reason': 'assessment_error'}
+    assert r_fb['reason'] == 'cascade_stage2_unavailable'
+    assert r_fb['stage2_audit'] == {'status': 'unavailable', 'reason': 'assessment_error', 'error_type': 'RuntimeError'}
     assert decide_control_mode(r_fb['answers'])['decision'] == 'CONTINUE_NOW'
 
 

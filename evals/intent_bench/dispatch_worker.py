@@ -80,7 +80,7 @@ def _git_summary(ws: Path) -> dict[str, Any]:
     diff = subprocess.run(['git', 'diff', '--stat'], cwd=ws, capture_output=True, text=True, timeout=15, check=False)
     if st.returncode != 0:
         return {'is_git': False}
-    changed = [line for line in st.stdout.splitlines() if line.strip()]
+    changed = [line for line in st.stdout.splitlines() if line.strip() and line.strip() != '?? .venv']
     return {
         'is_git': True,
         'changed_files': changed[:40],
@@ -229,6 +229,10 @@ def _prepare_workspace(arm_dir: Path, repo: Path | None, workdir: Path | None) -
         )
         if p.returncode != 0:
             raise RuntimeError(f'git worktree add failed: {p.stderr.strip()}')
+        repo_venv = repo / '.venv'
+        wt_venv = wt / '.venv'
+        if repo_venv.exists() and not wt_venv.exists():
+            wt_venv.symlink_to(repo_venv)
         return wt
     if workdir is not None:
         return workdir.resolve()
