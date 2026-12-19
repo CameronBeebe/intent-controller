@@ -82,6 +82,19 @@ def rows_by_arm(rows: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
     return dict(grouped)
 
 
+def _verify_counts(rows: list[dict[str, Any]]) -> tuple[int, int, float | None]:
+    """(passed, total, pass_rate) over rows whose ``verify`` field is a dict."""
+    ver_rows = [r for r in rows if isinstance(r.get("verify"), dict)]
+    passed = sum(1 for r in ver_rows if r["verify"].get("passed"))
+    total = len(ver_rows)
+    rate = round(passed / total, 4) if total else None
+    return passed, total, rate
+
+
+def _fmt_rate(rate: float | None) -> str:
+    return "n/a" if rate is None else f"{rate:.4f}"
+
+
 def arm_stats(rows: list[dict[str, Any]]) -> dict[str, Any]:
     """Aggregate one arm's rows into a stats dict."""
     costs = [_num(r, "cost_usd") for r in rows]
@@ -90,6 +103,7 @@ def arm_stats(rows: list[dict[str, Any]]) -> dict[str, Any]:
     conts = [_continuations(r) for r in rows if _intent(r)]
     reps = [_repairs(r) for r in rows if _intent(r)]
     models: Counter[str] = Counter(str(r.get("actor_model")) for r in rows)
+    ver_passed, ver_total, ver_rate = _verify_counts(rows)
     return {
         "count": len(rows),
         "failed": sum(1 for r in rows if r.get("failed")),
@@ -102,6 +116,9 @@ def arm_stats(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "total_repairs": round(sum(reps), 2),
         "avg_repairs": _safe_mean(reps),
         "models": dict(models),
+        "verify_passed": ver_passed,
+        "verify_total": ver_total,
+        "verify_pass_rate": ver_rate,
     }
 
 
@@ -221,11 +238,15 @@ def render_markdown(rows: list[dict[str, Any]], base_arm: str = "A") -> str:
                 _fmt(s["avg_api_calls"]),
                 conts,
                 reps,
+                str(s["verify_passed"]),
+                str(s["verify_total"]),
+                _fmt_rate(s["verify_pass_rate"]),
             ]
         )
     lines += _md_table(
         ["Arm", "Rows", "Failed", "Cost", "Avg wall", "Avg API calls",
-         "Continuations (tot/avg)", "Repairs (tot/avg)"],
+         "Continuations (tot/avg)", "Repairs (tot/avg)",
+         "Verify passed", "Verify total", "Verify pass rate"],
         body,
     )
 
@@ -303,6 +324,10 @@ def render_report(rows: list[dict[str, Any]], base_arm: str = "A") -> str:
             )
         else:
             lines.append(f"{'':12s}   continuations/repairs: n/a (no intent meta)")
+        lines.append(
+            f"{'':12s}   verify_passed={s['verify_passed']} verify_total={s['verify_total']} "
+            f"verify_pass_rate={_fmt_rate(s['verify_pass_rate'])}"
+        )
 
     pairs = paired_stats(rows, base_arm)
     if pairs:

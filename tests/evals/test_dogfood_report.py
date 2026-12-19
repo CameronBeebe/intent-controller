@@ -262,3 +262,115 @@ def test_main_json_and_markdown_reject_each_other(tmp_path, capsys):
     assert rc == 2
     assert captured.out == ""
     assert "mutually exclusive" in captured.err
+
+
+# -- verified task completion (verify dict rows) ---------------------------------
+
+def _vrow(task, arm, passed, **over):
+    row = _row(task, arm, verify={"exit_code": 0 if passed else 1, "passed": passed,
+                                  "output_tail": "ok"}, **over)
+    return row
+
+
+def test_arm_stats_verify_counts_over_dict_rows_only():
+    rows = [
+        _vrow("t1", "D0-cascade", True),
+        _vrow("t2", "D0-cascade", False),
+        _vrow("t3", "D0-cascade", True),
+        _row("t4", "D0-cascade", verify=None),
+        _row("t5", "D0-cascade"),                      # verify absent
+        _row("t6", "D0-cascade", verify="not-a-dict"),  # non-dict verify excluded
+    ]
+    s = arm_stats(rows)
+    assert s["verify_passed"] == 2
+    assert s["verify_total"] == 3
+    assert s["verify_pass_rate"] == pytest.approx(0.6667, abs=1e-4)
+
+
+def test_arm_stats_verify_all_fail_and_none():
+    s = arm_stats([_vrow("t1", "A", False), _vrow("t2", "A", False)])
+    assert s["verify_passed"] == 0 and s["verify_total"] == 2
+    assert s["verify_pass_rate"] == pytest.approx(0.0)
+
+
+def test_arm_stats_verify_without_dict_rows_rate_is_none():
+    s = arm_stats([_row("t1", "A"), _row("t2", "A", verify=None)])
+    assert s["verify_passed"] == 0 and s["verify_total"] == 0
+    assert s["verify_pass_rate"] is None
+
+
+def test_arm_stats_verify_missing_passed_key_counts_as_not_passed():
+    rows = [_row("t1", "A", verify={"exit_code": 0}), _vrow("t2", "A", True)]
+    s = arm_stats(rows)
+    assert s["verify_passed"] == 1 and s["verify_total"] == 2
+    assert s["verify_pass_rate"] == pytest.approx(0.5)
+
+
+def test_verify_tracking_distinguishes_arms_a_vs_d0_cascade():
+    rows = [
+        _vrow("t1", "A", True),
+        _vrow("t2", "A", False),
+        _vrow("t1", "D0-cascade", True),
+        _vrow("t2", "D0-cascade", True),
+    ]
+    grouped = rows_by_arm(rows)
+    a = arm_stats(grouped["A"])
+    d = arm_stats(grouped["D0-cascade"])
+    assert (a["verify_passed"], a["verify_total"]) == (1, 2)
+    assert a["verify_pass_rate"] == pytest.approx(0.5)
+    assert (d["verify_passed"], d["verify_total"]) == (2, 2)
+    assert d["verify_pass_rate"] == pytest.approx(1.0)
+
+
+def test_render_report_prints_per_arm_verify_fields():
+    rows = [_vrow("t1", "A", True), _vrow("t2", "A", False),
+            _vrow("t1", "D0-cascade", True)]
+    text = render_report(rows, base_arm="A")
+    assert "verify_passed=1 verify_total=2" in text
+    assert "verify_pass_rate=0.5000" in text
+    assert "verify_passed=1 verify_total=1" in text
+    assert "verify_pass_rate=1.0000" in text
+
+
+def test_render_report_verify_none_renders_n_a():
+    text = render_report([_row("t1", "A")], base_arm="A")
+    assert "verify_passed=0 verify_total=0 verify_pass_rate=n/a" in text
+
+
+def test_render_markdown_per_arm_table_reports_verify_columns():
+    rows = [_vrow("t1", "A", True), _vrow("t2", "A", False),
+            _vrow("t1", "D0-cascade", True)]
+    text = render_markdown(rows, base_arm="A")
+    assert "| Verify passed | Verify total | Verify pass rate |" in text
+    assert "| Arm | Rows | Failed | Cost |" in text  # existing columns intact
+    assert "| A | 2 | 0 | $2.000000" in text
+    assert "| 1 | 2 | 0.5000 |" in text
+    assert "| D0-cascade | 1 | 0 | $1.000000" in text
+    assert "| 1 | 1 | 1.0000 |" in text
+
+
+def test_render_markdown_verify_na_when_no_dict_rows():
+    text = render_markdown([_row("t1", "A")], base_arm="A")
+    assert "| 0 | 0 | n/a |" in text
+
+
+def test_report_payload_arms_carry_verify_fields_top_level_unchanged():
+    rows = [_vrow("t1", "A", True), _vrow("t2", "A", False),
+            _vrow("t1", "D0-cascade", True)]
+    payload = report_payload(rows, base_arm="A")
+    assert set(payload) == {"rows", "arms", "pairs", "paired_aggregates", "models"}
+    assert payload["arms"]["A"]["verify_passed"] == 1
+    assert payload["arms"]["A"]["verify_total"] == 2
+    assert payload["arms"]["A"]["verify_pass_rate"] == pytest.approx(0.5)
+    assert payload["arms"]["D0-cascade"]["verify_passed"] == 1
+    assert payload["arms"]["D0-cascade"]["verify_total"] == 1
+    assert payload["arms"]["D0-cascade"]["verify_pass_rate"] == pytest.approx(1.0)
+
+
+def test_main_text_output_includes_verify_lines(tmp_path, capsys):
+    path = _write_ledger(tmp_path, [_vrow("t1", "A", True), _vrow("t1", "D0-cascade", False)])
+    rc = main(["--ledger", path])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "verify_passed=1 verify_total=1 verify_pass_rate=1.0000" in out
+    assert "verify_passed=0 verify_total=1 verify_pass_rate=0.0000" in out
