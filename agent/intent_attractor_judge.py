@@ -75,12 +75,16 @@ def _evaluate_auxiliary(state, model, assessment_questions):
         f'STATE:\n{json.dumps(state, ensure_ascii=False, allow_nan=False)}'
     )
     kwargs = {'task': 'intent_assessment', 'messages': [{'role': 'user', 'content': prompt}],
-              'temperature': 0.0, 'max_tokens': 2048, 'timeout': 30.0,
-              'reasoning_config': {'effort': 'none'}}
+              'temperature': 0.0, 'max_tokens': 4096, 'timeout': 35.0,
+              'reasoning_config': {'effort': 'low'}}
     if model:
         kwargs['model'] = model
     resp = call_llm(**kwargs)
-    raw = resp.choices[0].message.content if getattr(resp, 'choices', None) else ''
+    choice = resp.choices[0] if getattr(resp, 'choices', None) else None
+    raw = choice.message.content if choice is not None and getattr(choice, 'message', None) else ''
+    if not (raw or '').strip():
+        finish = getattr(choice, 'finish_reason', None) or 'empty'
+        raise ValueError(f'auxiliary_judge_empty:{finish}')
     parsed = _extract_json_object(raw)
     score_map = parsed
     for wrapper in ('scores', 'answers', 'questions', 'probabilities'):
@@ -151,7 +155,14 @@ def _assess_cascade(state, settings, q, assessment_questions, record):
         if audit.get('unmet_requirements'):
             record['unmet_requirements'] = audit['unmet_requirements']
     except Exception as exc:  # health: allow BLE001 -- preserve Stage-1 Jev result if optional Stage-2 auditor fails
-        err_kind = 'parse_error' if isinstance(exc, (ValueError, json.JSONDecodeError)) else type(exc).__name__
+        msg = str(exc)
+        if msg.startswith('auxiliary_judge_empty:'):
+            err_kind = msg.split(':', 1)[1] or 'empty'
+            err_kind = f'empty_{err_kind}'
+        elif isinstance(exc, (ValueError, json.JSONDecodeError)):
+            err_kind = 'parse_error'
+        else:
+            err_kind = type(exc).__name__
         record['reason'] = 'cascade_stage2_unavailable'
         record['stage2_audit'] = {'status': 'unavailable', 'reason': 'assessment_error', 'error_type': err_kind}
 
