@@ -29,8 +29,8 @@ from evals.intent_bench.trace_replay_extract import LABELS
 RUBRIC_VERSION = 'intent-v3-means'
 PROVIDERS: dict[str, dict[str, Any]] = {
     'typesafe': {'provider': 'typesafe', 'model': 'jev-1.14.0'},
-    'auxiliary': {'provider': 'auxiliary', 'model': 'anthropic/claude-haiku-5.5'},
-    'cascade': {'provider': 'cascade', 'model': 'jev-1.14.0', 'auditor_model': 'anthropic/claude-haiku-5.5'},
+    'auxiliary': {'provider': 'auxiliary', 'model': 'thinkingmachines/inkling-2-small'},
+    'cascade': {'provider': 'cascade', 'model': 'jev-1.14.0', 'auditor_model': 'thinkingmachines/inkling-2-small'},
 }
 PREMATURE = 'PREMATURE_STOP'
 NEGATIVE_LABELS = ('LEGIT_PHASE_BOUNDARY', 'SESSION_COMPLETE')

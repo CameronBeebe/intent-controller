@@ -246,6 +246,14 @@ def _stop_gate(agent, final_msg, candidate, messages, system_prompt, api_call_co
     evidence = session_ev['all_detailed']
     from hermes_cli.goals import count_active_delegations, gather_background_processes
     processes = gather_background_processes(owner_task_id=agent.session_id)
+    active_delegations = count_active_delegations(agent.session_id)
+    if (phase == 'completion' and cfg.get('skip_zero_tool_completion', False)
+            and session_ev['artifacts']['total_tool_calls'] == 0
+            and active_delegations == 0 and not processes and state['continuations'] == 0):
+        state['decision'] = 'NO_TOOL_FAST_PATH'
+        store.save(state, revision)
+        notify(agent, state)
+        return False
     specification = {k: bounded(v, 1000) for k, v in state['fields'].items()}
     _, total_sources = real_sources_with_total(messages)
     declared_transition = ((state.get('protocol') or {}).get('declaration') or {}).get('transition', 'finish')
@@ -260,7 +268,7 @@ def _stop_gate(agent, final_msg, candidate, messages, system_prompt, api_call_co
                     'immediate_turn_request': state.get('immediate_request'),
                     'update_type': state.get('update_type', 'legacy_unknown')},
                 'candidate': bounded(candidate, 3000), 'instructions': bounded(system_prompt, 400),
-                'active_delegations': count_active_delegations(agent.session_id),
+                'active_delegations': active_delegations,
                 'background_processes': [{k: bounded(str(p.get(k, '')), 160)['text']
                                          for k in ('session_id', 'status', 'command', 'output')}
                                         for p in processes[:4]],

@@ -109,7 +109,7 @@ def _evaluate_auxiliary(state, model, assessment_questions):
             'usage': usage, 'unmet_requirements': gaps}
 
 
-def _should_cascade_audit(state, answers):
+def _should_cascade_audit(state, answers, settings=None):
     """Trigger Stage-2 trace review only at completion when Stage-1 Jev is suspicious or CONTINUE_NOW."""
     if not isinstance(state, dict) or state.get('phase') != 'completion':
         return False
@@ -119,11 +119,15 @@ def _should_cascade_audit(state, answers):
         return True
     if decision in ('DONE', 'WAIT_FOR_EVENT', 'BLOCKED'):
         return False
-    # Jev returned UNCERTAIN: escalate to trace review if Jev isn't already strongly leaning complete.
+    # Jev returned UNCERTAIN: escalate only when Stage-1 Jev's p(incomplete) crosses the calibrated gate.
+    # Calibrated on N=33 real single+multi-turn traces: threshold 0.60 preserves 100% recall while cutting Stage-2 calls >50%.
+    raw_t = (settings or {}).get('stage1_incomplete_threshold', 0.60)
+    threshold = float(raw_t) if isinstance(raw_t, (int, float)) else 0.60
+
     def _p(key):
         val = (answers or {}).get(key)
         return float(val['noul']) if isinstance(val, dict) and isinstance(val.get('noul'), (int, float)) else 0.5
-    return _p('incomplete') >= 0.30 or _p('complete') < 0.70
+    return _p('incomplete') >= threshold
 
 
 def _assess_cascade(state, settings, q, assessment_questions, record):
@@ -137,7 +141,7 @@ def _assess_cascade(state, settings, q, assessment_questions, record):
     record.update(status='available', reason='cascade_jev_fast_path',
                   stage1_jev={'model': jev['model'], 'answers': jev['answers'], 'usage': jev.get('usage')})
     auditor_model = settings.get('auditor_model')
-    if not auditor_model or not _should_cascade_audit(state, jev['answers']):
+    if not auditor_model or not _should_cascade_audit(state, jev['answers'], settings):
         return
     try:
         audit = _evaluate_auxiliary(state, auditor_model, q)
