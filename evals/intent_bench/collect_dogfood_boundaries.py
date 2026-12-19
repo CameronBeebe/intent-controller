@@ -107,17 +107,13 @@ def _group_records(records: list[dict[str, Any]]) -> dict[Any, list[dict[str, An
 
 
 def _split_cost(cur: dict[str, int], group_counts: dict[str, int], target: dict[str, float]) -> float:
-    """Relative distance from the per-label record targets after adding the group.
-
-    Overshooting a split costs ten times underfilling it: small splits must not
-    hog groups early while train still has headroom.
-    """
+    """Marginal chi-squared error delta from placing ``group_counts`` into a split."""
     cost = 0.0
     for label, count in group_counts.items():
-        after = cur.get(label, 0) + count
+        before = cur.get(label, 0)
+        after = before + count
         want = max(target.get(label, 0.0), 0.5)
-        rel = (after - want) / want
-        cost += rel * rel * (10.0 if rel > 0 else 1.0)
+        cost += ((after - want) ** 2 - (before - want) ** 2) / want
     return cost
 
 
@@ -158,6 +154,10 @@ def stratified_split(
 
     order = list(groups.items())
     random.Random(seed).shuffle(order)
+    # Place groups carrying rarer labels first so small splits receive rare-class seats.
+    order.sort(
+        key=lambda item: min((label_totals.get(label_of[id(r)], 10**9) for r in item[1]), default=10**9)
+    )
     counts = {name: {} for name in splits}
     assigned: dict[Any, str] = {}
     for key, group_records in order:
