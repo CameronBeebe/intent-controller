@@ -5,11 +5,11 @@ own HERMES_HOME and (for git repos) its own detached git worktree, then emits a
 compact JSON summary + appends to a JSONL telemetry ledger.
 
 Examples:
-  # Single D0-cascade Haiku worker on a real repo task:
+  # Single D0-cascade Inkling worker on a real repo task:
   HERMES_RUNTIME_DIR=/Users/sciphi/.hermes/tools scripts/run-in-hermes-env \\
     python3 -m evals.intent_bench.dispatch_worker \\
     --repo /Users/sciphi/Projects/intent-controller-pr \\
-    --arms D0-cascade --model anthropic/claude-haiku-5.5 \\
+    --arms D0-cascade --model thinkingmachines/inkling-2-small \\
     --task-id trace-replay-p1 \\
     --prompt "Implement Phase 1 of evals/intent_bench/TRACE_REPLAY_PLAN.md ..."
 
@@ -318,12 +318,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument('--turns-file', default='')
     ap.add_argument('--model', default=DEFAULT_ACTOR_MODEL)
     ap.add_argument('--judge-model', default=DEFAULT_JUDGE_MODEL)
-    ap.add_argument('--auditor-model', default='anthropic/claude-haiku-5.5')
+    ap.add_argument('--auditor-model', default='thinkingmachines/inkling-2-small')
     ap.add_argument('--max-iterations', type=int, default=20)
     ap.add_argument('--verify-cmd', default='')
     ap.add_argument('--timeout', type=int, default=420)
     ap.add_argument('--out', default='')
-    ap.add_argument('--ledger', default='/Users/sciphi/.hermes/cache/scratch/intent-dogfood-ledger.jsonl')
+    ap.add_argument('--ledger', default='/Users/sciphi/.hermes/intent-dogfood/ledger.jsonl')
     args = ap.parse_args(argv)
 
     if args.turns_file:
@@ -352,7 +352,7 @@ def main(argv: list[str] | None = None) -> int:
     if len(arms) > 1 and workdir is not None and repo is None:
         raise SystemExit('Paired multi-arm runs require --repo (creates isolated git worktrees per arm).')
 
-    run_dir = Path(args.out or f'/Users/sciphi/.hermes/cache/scratch/dogfood-{args.task_id}-{int(time.time())}')
+    run_dir = Path(args.out or f'/Users/sciphi/.hermes/intent-dogfood/runs/dogfood-{args.task_id}-{int(time.time())}')
     run_dir.mkdir(parents=True, exist_ok=True)
     turns_file = run_dir / 'turns.json'
     turns_file.write_text(json.dumps(turns, indent=2), encoding='utf-8')

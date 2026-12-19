@@ -54,8 +54,8 @@ Every candidate assistant stop boundary `(session_id, msg_id)` followed by a use
 - [ ] Build `evals/intent_bench/trace_replay_eval.py`:
   - Replays each labeled boundary `(messages[:k], candidate)` through configurable sensor arms:
     1. `jev-1.14.0` (`provider: typesafe`)
-    2. `cascade` (`jev-1.14.0` → `anthropic/claude-haiku-5.5` trace auditor)
-    3. `auxiliary` (`anthropic/claude-haiku-5.5` direct)
+    2. `cascade` (`jev-1.14.0` → `thinkingmachines/inkling-2-small` trace auditor)
+    3. `auxiliary` (`thinkingmachines/inkling-2-small` direct)
   - Supports `--dry-run` (local redaction + envelope byte-size audit, $0) and `--cache <dir>` (memoize provider responses by `(envelope_sha256, provider, model, rubric_version)` so threshold sweeps cost **$0** after the first pass!).
 - [ ] Compute quantitative evaluation metrics:
   - **Premature-stop detection:** Precision, Recall, F1 for `CONTINUE_NOW` on `PREMATURE_STOP` vs `{LEGIT_PHASE_BOUNDARY, SESSION_COMPLETE}`.

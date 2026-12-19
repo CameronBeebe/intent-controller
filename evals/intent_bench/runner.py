@@ -24,7 +24,8 @@ from evals.intent_bench.tasks_v2 import TASKS_V2
 from evals.intent_bench.tasks_v3 import TASKS_V3
 
 ALL_TASKS: dict[str, BenchTask] = {**TASKS_V1, **TASKS_V2, **TASKS_V3}
-DEFAULT_ACTOR_MODEL = 'anthropic/claude-haiku-5.5'
+DEFAULT_ACTOR_MODEL = 'thinkingmachines/inkling-2-small'
+DEFAULT_AUDITOR_MODEL = 'thinkingmachines/inkling-2-small'
 DEFAULT_JUDGE_MODEL = 'jev-1.14.0'
 
 
@@ -36,7 +37,7 @@ def arm_config(arm: str, judge_model: str) -> dict[str, Any]:
     cfg: dict[str, Any] = {
         'enabled': arm != 'A',
         'provider': provider,
-        'model': ('anthropic/claude-haiku-5.5' if use_aux and judge_model == DEFAULT_JUDGE_MODEL else judge_model),
+        'model': (DEFAULT_AUDITOR_MODEL if use_aux and judge_model == DEFAULT_JUDGE_MODEL else judge_model),
         'judge_enabled': use_judge,
         'semantic_continuation': use_judge,
         'max_continuations': 3 if use_judge else 0,
@@ -45,7 +46,8 @@ def arm_config(arm: str, judge_model: str) -> dict[str, Any]:
         'stagnation_threshold': 3,
     }
     if use_cascade:
-        cfg['auditor_model'] = 'anthropic/claude-haiku-5.5'
+        cfg['auditor_model'] = DEFAULT_AUDITOR_MODEL
+        cfg['skip_zero_tool_completion'] = True
     return cfg
 
 

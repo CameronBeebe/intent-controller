@@ -467,8 +467,15 @@ def test_cascade_provider_fast_paths_jev_done_and_audits_suspicious_completion(h
     assert r_done['reason'] == 'cascade_jev_fast_path'
     assert audit_mock.call_count == 0
 
-    # Case 2: Jev is hesitant (0.46/0.46 UNCERTAIN) at completion -> Stage 2 trace audit triggers!
+    # Case 2: Jev is UNCERTAIN but below 0.60 incomplete threshold -> Stage 2 is SKIPPED (fast path).
     h.probabilities.append({'evidence': 0.68, 'complete': 0.46, 'incomplete': 0.46, 'actionable': 0.46})
+    r_low = judge.assess({'phase': 'completion', 'intent': {'outcome': 'fix'}}, cfg)
+    assert r_low['status'] == 'available'
+    assert r_low['reason'] == 'cascade_jev_fast_path'
+    assert audit_mock.call_count == 0
+
+    # Case 3: Jev is UNCERTAIN and crosses 0.60 incomplete threshold -> Stage 2 trace audit triggers!
+    h.probabilities.append({'evidence': 0.68, 'complete': 0.25, 'incomplete': 0.68, 'actionable': 0.65})
     r_susp = judge.assess({'phase': 'completion', 'intent': {'outcome': 'fix'}}, cfg)
     assert r_susp['status'] == 'available'
     assert r_susp['reason'] == 'cascade_jev_then_trace_audit'
@@ -513,3 +520,31 @@ def test_extract_json_object_handles_prose_fences_and_trailing_braces():
     assert parsed == {'unmet_requirements': ['missing {test}'], 'evidence': 0.9}
     with pytest.raises(ValueError, match='auxiliary_judge_no_json_object'):
         _extract_json_object('no json here')
+
+
+def test_skip_zero_tool_completion_fast_paths_without_judge_call(harness, monkeypatch):
+    from unittest.mock import MagicMock
+    from agent import intent_attractor as ia
+    from agent import intent_attractor_judge as judge
+
+    h = harness
+    h.agent._intent_attractor = IntentStore(h.agent._session_db, h.agent.session_id)
+    state = empty_state()
+    state['actor_initialized'] = True
+    state['revision'] = 1
+    state['fields']['outcome'] = 'Answer a quick question'
+    state['sources'] = [{'anchor': 'u0', 'text': 'What is 2+2?'}]
+    h.agent._intent_attractor.save(state, 0)
+
+    assess_mock = MagicMock()
+    monkeypatch.setattr(judge, 'assess', assess_mock)
+    monkeypatch.setattr(ia, 'settings', lambda: {'enabled': True, 'judge_enabled': True, 'skip_zero_tool_completion': True})
+
+    continued = ia._stop_gate(
+        h.agent, {'role': 'assistant', 'content': '4'}, '4',
+        [{'role': 'user', 'content': 'What is 2+2?'}], 'sys', 1, phase='completion',
+    )
+    assert continued is False
+    assert assess_mock.call_count == 0
+    saved = h.agent._intent_attractor.read()
+    assert saved is not None and saved['decision'] == 'NO_TOOL_FAST_PATH'
