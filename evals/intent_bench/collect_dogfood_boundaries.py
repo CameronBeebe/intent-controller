@@ -3,10 +3,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import random
+import sys
 from pathlib import Path
 from typing import Any
 
 from evals.intent_bench.trace_replay_extract import extract, open_readonly
+from evals.intent_bench.trace_replay_eval import PREMATURE, next_user_action
 
 
 def read_ledger(ledger_path: str | Path) -> list[dict[str, Any]]:
@@ -76,12 +79,149 @@ def write_boundaries(boundaries: list[dict[str, Any]], out_path: str | Path) -> 
             fh.write(json.dumps(b, ensure_ascii=False) + '\n')
 
 
+def group_key(record: dict[str, Any]) -> Any:
+    """Leak-free grouping unit: the dogfood task, falling back to the session."""
+    key = record.get('dogfood_task_id') or record.get('session_id')
+    if key is None:
+        raise ValueError('boundary record has neither dogfood_task_id nor session_id')
+    return key
+
+
+def proxy_label(record: dict[str, Any]) -> str:
+    """Stratification label; boundaries no proxy rule fires for fall into one stratum."""
+    label = next_user_action(record)
+    return label if label is not None else 'UNLABELED'
+
+
+def _group_records(records: list[dict[str, Any]]) -> dict[Any, list[dict[str, Any]]]:
+    groups: dict[Any, list[dict[str, Any]]] = {}
+    for rec in records:
+        groups.setdefault(group_key(rec), []).append(rec)
+    return groups
+
+
+def _split_cost(cur: dict[str, int], group_counts: dict[str, int], target: dict[str, float]) -> float:
+    """Relative distance from the per-label record targets after adding the group.
+
+    Overshooting a split costs ten times underfilling it: small splits must not
+    hog groups early while train still has headroom.
+    """
+    cost = 0.0
+    for label, count in group_counts.items():
+        after = cur.get(label, 0) + count
+        want = max(target.get(label, 0.0), 0.5)
+        rel = (after - want) / want
+        cost += rel * rel * (10.0 if rel > 0 else 1.0)
+    return cost
+
+
+def stratified_split(
+    records: list[dict[str, Any]],
+    *,
+    train: float = 0.8,
+    dev: float = 0.1,
+    test: float = 0.1,
+    seed: int = 42,
+) -> dict[str, list[dict[str, Any]]]:
+    """Leak-free stratified train/dev/test split.
+
+    Whole tasks (``dogfood_task_id``, falling back to ``session_id``) are assigned
+    to exactly one split, so no task's boundaries ever straddle train/dev/test.
+    Groups are placed greedily so each split's proxy-label record counts land near
+    the requested proportions; ``seed`` drives the group shuffle.
+    """
+    splits = ('train', 'dev', 'test')
+    raw = {'train': float(train), 'dev': float(dev), 'test': float(test)}
+    total = sum(raw.values())
+    if total <= 0:
+        raise ValueError('split proportions must sum to a positive number')
+    fracs = {name: raw[name] / total for name in splits}
+    empty = {name: [] for name in splits}
+    if not records:
+        return empty
+
+    groups = _group_records(records)
+    labels = [proxy_label(rec) for rec in records]
+    label_of = {id(rec): lbl for rec, lbl in zip(records, labels)}
+    label_totals: dict[str, int] = {}
+    for lbl in labels:
+        label_totals[lbl] = label_totals.get(lbl, 0) + 1
+    target = {name: {label: fracs[name] * count for label, count in label_totals.items()}
+              for name in splits}
+
+    order = list(groups.items())
+    random.Random(seed).shuffle(order)
+    counts = {name: {} for name in splits}
+    assigned: dict[Any, str] = {}
+    for key, group_records in order:
+        group_counts: dict[str, int] = {}
+        for rec in group_records:
+            lbl = label_of[id(rec)]
+            group_counts[lbl] = group_counts.get(lbl, 0) + 1
+        best = splits[0]
+        best_cost: float | None = None
+        for name in splits:
+            cost = _split_cost(counts[name], group_counts, target[name])
+            if best_cost is None or cost < best_cost:
+                best, best_cost = name, cost
+        for label, count in group_counts.items():
+            counts[best][label] = counts[best].get(label, 0) + count
+        assigned[key] = best
+
+    out = {name: [] for name in splits}
+    for rec in records:
+        out[assigned[group_key(rec)]].append(rec)
+    return out
+
+
+def write_splits(splits: dict[str, list[dict[str, Any]]], out_dir: str | Path) -> None:
+    """Write train.jsonl/dev.jsonl/test.jsonl; every split file is created."""
+    target = Path(out_dir)
+    target.mkdir(parents=True, exist_ok=True)
+    for name in ('train', 'dev', 'test'):
+        write_boundaries(splits.get(name, []), target / f'{name}.jsonl')
+
+
+def split_summary(splits: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
+    """Per-split counts, proxy-label histograms and task seats for the split report."""
+    summary: dict[str, Any] = {'total': 0, 'counts': {}, 'by_label': {}, 'tasks_per_split': {}}
+    for name in ('train', 'dev', 'test'):
+        chunk = splits.get(name, [])
+        label_counts: dict[str, int] = {}
+        for rec in chunk:
+            lbl = proxy_label(rec)
+            label_counts[lbl] = label_counts.get(lbl, 0) + 1
+        summary['counts'][name] = len(chunk)
+        summary['by_label'][name] = dict(sorted(label_counts.items()))
+        summary['tasks_per_split'][name] = len({group_key(rec) for rec in chunk})
+        summary['total'] += len(chunk)
+    summary['warnings'] = []
+    return summary
+
+
+def split_warnings(summary: dict[str, Any], total: int, min_total: int) -> list[str]:
+    """Unbalanced-split warnings: too little data, or a split with no PREMATURE_STOP seat."""
+    warnings: list[str] = []
+    if total < min_total:
+        warnings.append(f'total boundaries {total} below --min-total {min_total}')
+    for name in ('train', 'dev', 'test'):
+        if summary['by_label'][name].get(PREMATURE, 0) == 0:
+            warnings.append(f'{name} split has 0 {PREMATURE} boundaries')
+    return warnings
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--ledger', default='/Users/sciphi/.hermes/intent-dogfood/ledger.jsonl')
     ap.add_argument('--out', default='/Users/sciphi/.hermes/intent-dogfood/boundaries.jsonl')
     ap.add_argument('--no-task-meta', action='store_true', help='omit dogfood_task_id/arm/model metadata')
     ap.add_argument('--no-scrub-paths', action='store_true', help='skip workspace/home path scrubbing')
+    ap.add_argument('--split-out', help='write leak-free stratified train/dev/test JSONL splits into DIR')
+    ap.add_argument('--seed', type=int, default=42, help='split RNG seed (default 42)')
+    ap.add_argument('--min-total', type=int, default=50,
+                    help='warn when fewer than this many boundaries are collected (default 50)')
+    ap.add_argument('--strict', action='store_true',
+                    help='exit with code 2 when any split warning fires')
     args = ap.parse_args(argv)
     recs = collect_boundaries(
         args.ledger,
@@ -89,6 +229,20 @@ def main(argv: list[str] | None = None) -> int:
         scrub_paths=not args.no_scrub_paths,
     )
     write_boundaries(recs, args.out)
+    if args.split_out:
+        splits = stratified_split(recs, seed=args.seed)
+        write_splits(splits, args.split_out)
+        summary = split_summary(splits)
+        summary['warnings'] = split_warnings(summary, len(recs), args.min_total)
+        split_dir = Path(args.split_out)
+        (split_dir / 'split_summary.json').write_text(
+            json.dumps(summary, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+        for warning in summary['warnings']:
+            print(f'warning: {warning}', file=sys.stderr)
+        sizes = {name: len(splits[name]) for name in ('train', 'dev', 'test')}
+        print(f'Split {len(recs)} boundaries -> {args.split_out} ' + json.dumps(sizes, sort_keys=True))
+        if args.strict and summary['warnings']:
+            return 2
     print(f'Collected {len(recs)} deduplicated boundaries -> {args.out}')
     return 0
 

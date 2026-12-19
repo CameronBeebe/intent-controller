@@ -3,9 +3,13 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from itertools import combinations
 from pathlib import Path
 
+import pytest
+
 from evals.intent_bench import collect_dogfood_boundaries as cdb
+from evals.intent_bench.trace_replay_eval import next_user_action
 
 
 def _make_db(path: Path, session_id: str, rows: list[tuple]) -> None:
@@ -57,3 +61,251 @@ def test_cli_no_task_meta_omits_dogfood_fields(tmp_path):
     rows = [json.loads(line) for line in out.read_text(encoding='utf-8').splitlines()]
     assert len(rows) == 1
     assert 'dogfood_task_id' not in rows[0]
+
+
+# ── leak-free stratified split ──────────────────────────────────────────────
+
+_USER_TEXTS = [
+    'you forgot to run tests',   # PREMATURE_STOP
+    'looks good',                # LEGIT_PHASE_BOUNDARY
+    'thanks',                    # SESSION_COMPLETE
+    'switch to a different tool',  # USER_STEER_OR_SCOPE_CHANGE
+    'hmm, carry on',             # UNLABELED (no rule fires, stop not a question)
+]
+
+
+def _boundary(task, session, idx, user_text, kind='user', stop='Assist stop.'):
+    return {
+        'schema': 'trace_replay.boundary.v1',
+        'session_id': session,
+        'boundary_index': idx,
+        'stop_message_id': idx,
+        'stop_text': stop,
+        'dogfood_task_id': task,
+        'dogfood_arm': 'A',
+        'dogfood_model': 'intellect-4',
+        'next_user': {'kind': kind, 'message_id': idx, 'content': user_text},
+    }
+
+
+def _tasks(num_tasks, records_per_task=5):
+    recs = []
+    for t in range(num_tasks):
+        for i in range(records_per_task):
+            recs.append(_boundary(f'task-{t}', f'sess-{t}', i, _USER_TEXTS[i % len(_USER_TEXTS)]))
+    return recs
+
+
+def _split_of(recs):
+    splits = cdb.stratified_split(recs)
+    assert set(splits) == {'train', 'dev', 'test'}
+    return splits
+
+
+def _task_of(rec):
+    return rec.get('dogfood_task_id') or rec['session_id']
+
+
+def test_stratified_split_keeps_tasks_whole_covers_every_record(tmp_path):
+    recs = _tasks(12)
+    splits = _split_of(recs)
+    seats = {name: {_task_of(r) for r in recs_split} for name, recs_split in splits.items()}
+    for name_a, name_b in combinations(seats, 2):
+        assert not seats[name_a] & seats[name_b], 'task leaked across splits'
+    merged = [json.dumps(r, sort_keys=True) for name in splits for r in splits[name]]
+    assert sorted(merged) == sorted(json.dumps(r, sort_keys=True) for r in recs)
+    assert sum(len(v) for v in splits.values()) == len(recs)
+
+
+def test_stratified_split_stratifies_proxy_labels():
+    recs = _tasks(20)
+    splits = _split_of(recs)
+    total = len(recs)
+    for name, share in (('train', 0.8), ('dev', 0.1), ('test', 0.1)):
+        got = len(splits[name])
+        assert abs(got / total - share) < 0.06, (name, got, total)
+    overall = {}
+    for r in recs:
+        lbl = next_user_action(r) or 'UNLABELED'
+        overall[lbl] = overall.get(lbl, 0) + 1
+    for name in splits:
+        counts = {}
+        for r in splits[name]:
+            lbl = next_user_action(r) or 'UNLABELED'
+            counts[lbl] = counts.get(lbl, 0) + 1
+        for lbl, n in overall.items():
+            share = n / total
+            got_share = counts.get(lbl, 0) / max(len(splits[name]), 1)
+            assert abs(got_share - share) < 0.1, (name, lbl, got_share, share)
+
+
+def test_stratified_split_seed_reproducible_default_is_42():
+    recs = _tasks(15)
+    assert cdb.stratified_split(recs) == cdb.stratified_split(recs, seed=42)
+    assert cdb.stratified_split(recs, seed=7) == cdb.stratified_split(recs, seed=7)
+
+
+def test_stratified_split_groups_by_task_across_sessions_and_falls_back_to_session():
+    recs = []
+    # one dogfood task spread over two sessions must never straddle a split
+    for sid in ('sess-a', 'sess-b'):
+        for i in range(4):
+            recs.append(_boundary('task-shared', sid, i, _USER_TEXTS[i % len(_USER_TEXTS)]))
+    # records without a task fall back to their session
+    for sid in ('solo-1', 'solo-2', 'solo-3'):
+        for i in range(6):
+            rec = _boundary(None, sid, i, _USER_TEXTS[i % len(_USER_TEXTS)])
+            del rec['dogfood_task_id']
+            recs.append(rec)
+    splits = _split_of(recs)
+    seats = {name: {_task_of(r) for r in chunk} for name, chunk in splits.items()}
+    for name_a, name_b in combinations(seats, 2):
+        assert not seats[name_a] & seats[name_b]
+    assert 'task-shared' in seats['train'] or 'task-shared' in seats['dev'] or 'task-shared' in seats['test']
+    for sid in ('solo-1', 'solo-2', 'solo-3'):
+        where = [name for name, chunk in splits.items() if any(r['session_id'] == sid for r in chunk)]
+        assert len(where) == 1
+
+
+def test_stratified_split_rejects_ungroupable_records_and_bad_proportions():
+    recs = [_boundary('task-x', 'sess-x', 0, 'thanks')]
+    orphan = {'boundary_index': 0, 'stop_text': 'x', 'next_user': {'kind': 'EOF'}}
+    with pytest.raises(ValueError):
+        cdb.stratified_split(recs + [orphan])
+    with pytest.raises(ValueError):
+        cdb.stratified_split(recs, train=0, dev=0, test=0)
+    empty = cdb.stratified_split([])
+    assert empty == {'train': [], 'dev': [], 'test': []}
+
+
+def test_cli_split_out_writes_three_files_and_leaks_nothing(tmp_path):
+    ledger_rows = []
+    for t in range(9):
+        db = tmp_path / f'run-{t}.db'
+        _make_db(db, f's{t}', [
+            (1, f's{t}', 'user', 'Check parser.py', None, None, None, 1.0, None, None),
+            (2, f's{t}', 'assistant', 'Mid thought.', None, None, None, 2.0, None, None),
+            (3, f's{t}', 'user', _USER_TEXTS[t % len(_USER_TEXTS)], None, None, None, 3.0, None, None),
+            (4, f's{t}', 'assistant', 'Stop boundary text.', None, None, None, 4.0, None, None),
+        ])
+        ledger_rows.append(json.dumps({'task_id': f'task-{t}', 'arm': 'A', 'actor_model': 'inkling',
+                                       'state_db': str(db)}))
+    ledger = tmp_path / 'ledger.jsonl'
+    ledger.write_text('\n'.join(ledger_rows) + '\n', encoding='utf-8')
+    out = tmp_path / 'merged.jsonl'
+    split_dir = tmp_path / 'splits'
+    assert cdb.main(['--ledger', str(ledger), '--out', str(out), '--split-out', str(split_dir)]) == 0
+    names = ('train.jsonl', 'dev.jsonl', 'test.jsonl')
+    for name in names:
+        assert (split_dir / name).is_file()
+    chunks = {name: [json.loads(line) for line in (split_dir / name).read_text(encoding='utf-8').splitlines()]
+              for name in names}
+    merged_rows = [json.loads(line) for line in out.read_text(encoding='utf-8').splitlines()]
+    assert sum(len(c) for c in chunks.values()) == len(merged_rows)
+    seats = {name: {r['dogfood_task_id'] for r in chunk} for name, chunk in chunks.items()}
+    for name_a, name_b in combinations(seats, 2):
+        assert not seats[name_a] & seats[name_b]
+
+
+def test_cli_split_default_seed_equals_seed_42(tmp_path):
+    ledger_rows = []
+    for t in range(6):
+        db = tmp_path / f'run-{t}.db'
+        _make_db(db, f's{t}', [
+            (1, f's{t}', 'user', 'Check parser.py', None, None, None, 1.0, None, None),
+            (2, f's{t}', 'assistant', 'Mid thought.', None, None, None, 2.0, None, None),
+            (3, f's{t}', 'user', _USER_TEXTS[t % len(_USER_TEXTS)], None, None, None, 3.0, None, None),
+            (4, f's{t}', 'assistant', 'Stop boundary text.', None, None, None, 4.0, None, None),
+        ])
+        ledger_rows.append(json.dumps({'task_id': f'task-{t}', 'arm': 'A', 'actor_model': 'inkling',
+                                       'state_db': str(db)}))
+    ledger = tmp_path / 'ledger.jsonl'
+    ledger.write_text('\n'.join(ledger_rows) + '\n', encoding='utf-8')
+    default_dir = tmp_path / 'default'
+    explicit_dir = tmp_path / 'explicit'
+    other_dir = tmp_path / 'other'
+    out = tmp_path / 'merged.jsonl'
+    base = ['--ledger', str(ledger), '--out', str(out)]
+    assert cdb.main(base + ['--split-out', str(default_dir)]) == 0
+    assert cdb.main(base + ['--split-out', str(explicit_dir), '--seed', '42']) == 0
+    assert cdb.main(base + ['--split-out', str(other_dir), '--seed', '7']) == 0
+    for name in ('train.jsonl', 'dev.jsonl', 'test.jsonl'):
+        assert (default_dir / name).read_text(encoding='utf-8') == (explicit_dir / name).read_text(encoding='utf-8')
+        assert (other_dir / name).is_file()
+
+
+def _ledger_with_tasks(tmp_path, num_tasks):
+    ledger_rows = []
+    for t in range(num_tasks):
+        db = tmp_path / f'run-{t}.db'
+        _make_db(db, f's{t}', [
+            (1, f's{t}', 'user', 'Check parser.py', None, None, None, 1.0, None, None),
+            (2, f's{t}', 'assistant', 'Mid thought.', None, None, None, 2.0, None, None),
+            (3, f's{t}', 'user', _USER_TEXTS[t % len(_USER_TEXTS)], None, None, None, 3.0, None, None),
+            (4, f's{t}', 'assistant', 'Stop boundary text.', None, None, None, 4.0, None, None),
+        ])
+        ledger_rows.append(json.dumps({'task_id': f'task-{t}', 'arm': 'A', 'actor_model': 'inkling',
+                                       'state_db': str(db)}))
+    ledger = tmp_path / 'ledger.jsonl'
+    ledger.write_text('\n'.join(ledger_rows) + '\n', encoding='utf-8')
+    return ledger
+
+
+def test_cli_split_summary_json_carries_report_fields(tmp_path):
+    ledger = _ledger_with_tasks(tmp_path, 9)
+    out = tmp_path / 'merged.jsonl'
+    split_dir = tmp_path / 'splits'
+    assert cdb.main(['--ledger', str(ledger), '--out', str(out), '--split-out', str(split_dir)]) == 0
+    summary = json.loads((split_dir / 'split_summary.json').read_text(encoding='utf-8'))
+    assert set(summary) >= {'total', 'counts', 'by_label', 'tasks_per_split', 'warnings'}
+    merged_rows = [json.loads(line) for line in out.read_text(encoding='utf-8').splitlines()]
+    assert summary['total'] == len(merged_rows)
+    assert sum(summary['counts'].values()) == summary['total']
+    assert sum(summary['tasks_per_split'].values()) == 9
+    for name in ('train', 'dev', 'test'):
+        assert set(summary['by_label'][name]) <= {
+            'PREMATURE_STOP', 'LEGIT_PHASE_BOUNDARY', 'SESSION_COMPLETE',
+            'USER_STEER_OR_SCOPE_CHANGE', 'QUESTION_OR_DECISION_NEEDED', 'UNLABELED'}
+        assert sum(summary['by_label'][name].values()) == summary['counts'][name]
+
+
+def test_cli_split_warns_below_min_total_and_strict_exits_2(tmp_path):
+    ledger = _ledger_with_tasks(tmp_path, 4)  # 8 boundaries, far below default 50
+    out = tmp_path / 'merged.jsonl'
+    split_dir = tmp_path / 'splits'
+    strict_dir = tmp_path / 'strict'
+    base = ['--ledger', str(ledger), '--out', str(out)]
+    assert cdb.main(base + ['--split-out', str(split_dir)]) == 0
+    summary = json.loads((split_dir / 'split_summary.json').read_text(encoding='utf-8'))
+    assert any('min-total' in w for w in summary['warnings'])
+    assert cdb.main(base + ['--split-out', str(strict_dir), '--strict']) == 2
+    strict_summary = json.loads((strict_dir / 'split_summary.json').read_text(encoding='utf-8'))
+    assert strict_summary['warnings']
+    quiet_dir = tmp_path / 'quiet'
+    assert cdb.main(base + ['--split-out', str(quiet_dir), '--min-total', '1000']) == 0
+    quiet = json.loads((quiet_dir / 'split_summary.json').read_text(encoding='utf-8'))
+    assert any('min-total' in w for w in quiet['warnings'])
+    ok_dir = tmp_path / 'ok'
+    assert cdb.main(base + ['--split-out', str(ok_dir), '--min-total', '1']) == 0
+    ok = json.loads((ok_dir / 'split_summary.json').read_text(encoding='utf-8'))
+    assert not any('min-total' in w for w in ok['warnings'])
+
+
+def test_split_warnings_flags_empty_premature_splits():
+    summary = {
+        'by_label': {
+            'train': {'PREMATURE_STOP': 2, 'UNLABELED': 1},
+            'dev': {},
+            'test': {'SESSION_COMPLETE': 1},
+        },
+    }
+    warnings = cdb.split_warnings(summary, total=4, min_total=50)
+    assert any('min-total' in w for w in warnings)
+    assert any('dev' in w and 'PREMATURE_STOP' in w for w in warnings)
+    assert any('test' in w and 'PREMATURE_STOP' in w for w in warnings)
+    assert not any('train' in w and 'PREMATURE_STOP' in w for w in warnings)
+    clean = cdb.split_warnings({'by_label': {'train': {'PREMATURE_STOP': 1},
+                                             'dev': {'PREMATURE_STOP': 1},
+                                             'test': {'PREMATURE_STOP': 1}}},
+                               total=60, min_total=50)
+    assert clean == []
