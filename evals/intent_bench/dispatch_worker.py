@@ -105,7 +105,7 @@ def execute_worker_inprocess(
     workspace: Path,
     task_id: str,
     arm: str,
-    prompt: str,
+    turns: list[str],
     actor_model: str,
     judge_model: str,
     auditor_model: str,
@@ -164,9 +164,19 @@ def execute_worker_inprocess(
     agent.save_trajectories = False
 
     started = time.monotonic()
-    res = agent.run_conversation(prompt)
+    history: list[dict[str, Any]] = []
+    api_calls = 0
+    any_failed = False
+    turn_previews: list[str] = []
+    last_res: dict[str, Any] = {}
+    for user_msg in turns:
+        res = agent.run_conversation(user_msg, conversation_history=history or None)
+        last_res = res
+        history = res.get('messages') or history
+        api_calls += int(res.get('api_calls', 0) or 0)
+        any_failed = any_failed or bool(res.get('failed'))
+        turn_previews.append((res.get('final_response') or '')[:300])
     wall = round(time.monotonic() - started, 2)
-    history = res.get('messages') or []
     intent_meta = _collect_intent_meta(db, sid) if arm != 'A' else None
 
     tool_calls = sum(len(m.get('tool_calls') or []) for m in history if m.get('role') == 'assistant')
@@ -175,7 +185,6 @@ def execute_worker_inprocess(
         for tc in (m.get('tool_calls') or [])
         if (tc.get('function') or {}).get('name') == 'intent_control'
     )
-    api_calls = int(res.get('api_calls', 0) or 0)
     prompt_tokens = int(getattr(agent, 'session_prompt_tokens', 0) or 0)
     completion_tokens = int(getattr(agent, 'session_completion_tokens', 0) or 0)
     reported_cost = float(getattr(agent, 'session_estimated_cost_usd', 0.0) or 0.0)
@@ -191,13 +200,14 @@ def execute_worker_inprocess(
         'timestamp': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
         'task_id': task_id,
         'arm': arm,
+        'turns_count': len(turns),
         'actor_model': actor_model,
         'judge_provider': ic.get('provider') if arm != 'A' else None,
         'judge_model': ic.get('model') if arm != 'A' else None,
         'auditor_model': ic.get('auditor_model') if arm != 'A' else None,
         'workspace': str(workspace),
         'state_db': str(home / 'state.db'),
-        'failed': bool(res.get('failed')),
+        'failed': any_failed,
         'api_calls': api_calls,
         'action_tool_calls': tool_calls - intent_tool_calls,
         'intent_tool_calls': intent_tool_calls,
@@ -206,7 +216,8 @@ def execute_worker_inprocess(
         'prompt_tokens_per_call': round(prompt_tokens / api_calls) if api_calls else 0,
         'cost_usd': usd,
         'wall_seconds': wall,
-        'final_preview': (res.get('final_response') or '')[:400],
+        'final_preview': (last_res.get('final_response') or '')[:400],
+        'turn_previews': turn_previews,
         'git': _git_summary(workspace),
         'verify': verify,
         'intent': intent_meta,
@@ -216,7 +227,7 @@ def execute_worker_inprocess(
     return record
 
 
-def _prepare_workspace(arm_dir: Path, repo: Path | None, workdir: Path | None) -> Path:
+def _prepare_workspace(arm_dir: Path, repo: Path | None, workdir: Path | None, ref: str = 'HEAD') -> Path:
     if repo is not None:
         wt = arm_dir / 'worktree'
         if wt.exists():
@@ -224,7 +235,7 @@ def _prepare_workspace(arm_dir: Path, repo: Path | None, workdir: Path | None) -
             if wt.exists():
                 shutil.rmtree(wt)
         p = subprocess.run(
-            ['git', 'worktree', 'add', '--detach', str(wt), 'HEAD'],
+            ['git', 'worktree', 'add', '--detach', str(wt), ref],
             cwd=repo, capture_output=True, text=True, timeout=60, check=False,
         )
         if p.returncode != 0:
@@ -247,8 +258,9 @@ def _spawn_arm(
     arm: str,
     repo: Path | None,
     workdir: Path | None,
+    ref: str,
     task_id: str,
-    prompt_file: Path,
+    turns_file: Path,
     actor_model: str,
     judge_model: str,
     auditor_model: str,
@@ -258,7 +270,7 @@ def _spawn_arm(
 ) -> dict[str, Any]:
     arm_dir = run_dir / arm
     arm_dir.mkdir(parents=True, exist_ok=True)
-    ws = _prepare_workspace(arm_dir, repo, workdir)
+    ws = _prepare_workspace(arm_dir, repo, workdir, ref=ref)
     cmd = [
         sys.executable, '-m', 'evals.intent_bench.dispatch_worker',
         '--worker',
@@ -266,7 +278,7 @@ def _spawn_arm(
         '--workspace', str(ws),
         '--task-id', task_id,
         '--arm', arm,
-        '--prompt-file', str(prompt_file),
+        '--turns-file', str(turns_file),
         '--model', actor_model,
         '--judge-model', judge_model,
         '--auditor-model', auditor_model,
@@ -295,12 +307,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument('--arm-dir', default='')
     ap.add_argument('--workspace', default='')
     ap.add_argument('--repo', default='')
+    ap.add_argument('--ref', default='HEAD')
     ap.add_argument('--workdir', default='')
     ap.add_argument('--task-id', required=True)
     ap.add_argument('--arm', default='')
     ap.add_argument('--arms', default='D0-cascade')
     ap.add_argument('--prompt', default='')
     ap.add_argument('--prompt-file', default='')
+    ap.add_argument('--turn', action='append', default=[])
+    ap.add_argument('--turns-file', default='')
     ap.add_argument('--model', default=DEFAULT_ACTOR_MODEL)
     ap.add_argument('--judge-model', default=DEFAULT_JUDGE_MODEL)
     ap.add_argument('--auditor-model', default='anthropic/claude-haiku-5.5')
@@ -311,11 +326,20 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument('--ledger', default='/Users/sciphi/.hermes/cache/scratch/intent-dogfood-ledger.jsonl')
     args = ap.parse_args(argv)
 
-    prompt = Path(args.prompt_file).read_text(encoding='utf-8') if args.prompt_file else args.prompt
+    if args.turns_file:
+        turns = json.loads(Path(args.turns_file).read_text(encoding='utf-8'))
+    elif args.turn:
+        turns = list(args.turn)
+    else:
+        prompt = Path(args.prompt_file).read_text(encoding='utf-8') if args.prompt_file else args.prompt
+        turns = [prompt]
+    if not turns or not all(isinstance(t, str) and t.strip() for t in turns):
+        raise SystemExit('Provide at least one non-empty --prompt, --turn, or --turns-file.')
+
     if args.worker:
         execute_worker_inprocess(
             arm_dir=Path(args.arm_dir), workspace=Path(args.workspace),
-            task_id=args.task_id, arm=args.arm, prompt=prompt,
+            task_id=args.task_id, arm=args.arm, turns=turns,
             actor_model=args.model, judge_model=args.judge_model,
             auditor_model=args.auditor_model, max_iterations=args.max_iterations,
             verify_cmd=args.verify_cmd,
@@ -330,15 +354,15 @@ def main(argv: list[str] | None = None) -> int:
 
     run_dir = Path(args.out or f'/Users/sciphi/.hermes/cache/scratch/dogfood-{args.task_id}-{int(time.time())}')
     run_dir.mkdir(parents=True, exist_ok=True)
-    prompt_file = run_dir / 'prompt.txt'
-    prompt_file.write_text(prompt, encoding='utf-8')
+    turns_file = run_dir / 'turns.json'
+    turns_file.write_text(json.dumps(turns, indent=2), encoding='utf-8')
 
     results: list[dict[str, Any]] = []
     with ThreadPoolExecutor(max_workers=len(arms)) as pool:
         futs = [
             pool.submit(
-                _spawn_arm, run_dir=run_dir, arm=arm, repo=repo, workdir=workdir,
-                task_id=args.task_id, prompt_file=prompt_file, actor_model=args.model,
+                _spawn_arm, run_dir=run_dir, arm=arm, repo=repo, workdir=workdir, ref=args.ref,
+                task_id=args.task_id, turns_file=turns_file, actor_model=args.model,
                 judge_model=args.judge_model, auditor_model=args.auditor_model,
                 max_iterations=args.max_iterations, verify_cmd=args.verify_cmd, timeout_s=args.timeout,
             )
