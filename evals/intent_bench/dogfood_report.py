@@ -174,6 +174,112 @@ def _model_breakdown(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+def _md_cell(value: Any) -> str:
+    """Escape a value for a GitHub-flavored markdown table cell."""
+    text = str(value)
+    return text.replace("\\", "\\\\").replace("|", "\\|").replace("\n", " ")
+
+
+def _md_table(headers: list[str], body: list[list[str]]) -> list[str]:
+    lines = [
+        "| " + " | ".join(_md_cell(h) for h in headers) + " |",
+        "| " + " | ".join("---" for _ in headers) + " |",
+    ]
+    for row in body:
+        lines.append("| " + " | ".join(_md_cell(c) for c in row) + " |")
+    return lines
+
+
+def render_markdown(rows: list[dict[str, Any]], base_arm: str = "A") -> str:
+    """Render the report as GitHub-flavored markdown tables."""
+    arms = rows_by_arm(rows)
+    lines: list[str] = [
+        "# Dogfood report",
+        "",
+        f"Ledger rows: **{len(rows)}** · Arms: {', '.join(sorted(arms)) or 'none'}",
+        "",
+        "## Per-arm totals",
+        "",
+    ]
+    body: list[list[str]] = []
+    for arm in sorted(arms):
+        s = arm_stats(arms[arm])
+        im_known = any(isinstance(r.get("intent"), dict) for r in arms[arm])
+        conts = (
+            f"{s['total_continuations']:.1f} / {_fmt(s['avg_continuations'])}" if im_known else "n/a"
+        )
+        reps = (
+            f"{s['total_repairs']:.1f} / {_fmt(s['avg_repairs'])}" if im_known else "n/a"
+        )
+        body.append(
+            [
+                arm,
+                str(s["count"]),
+                str(s["failed"]),
+                f"${s['total_cost']:.6f}",
+                _fmt(s["avg_wall"], "s"),
+                _fmt(s["avg_api_calls"]),
+                conts,
+                reps,
+            ]
+        )
+    lines += _md_table(
+        ["Arm", "Rows", "Failed", "Cost", "Avg wall", "Avg API calls",
+         "Continuations (tot/avg)", "Repairs (tot/avg)"],
+        body,
+    )
+
+    pairs = paired_stats(rows, base_arm)
+    if pairs:
+        lines += ["", f"## Paired deltas ({base_arm} vs other arms, per task)", ""]
+        pbody: list[list[str]] = []
+        for p in pairs:
+            pbody.append(
+                [
+                    p["task_id"],
+                    p["arm"],
+                    f"${p['base_cost']:.6f}",
+                    f"${p['arm_cost']:.6f}",
+                    f"${p['cost_delta']:+.6f}",
+                    _fmt(p["base_wall"], "s"),
+                    _fmt(p["arm_wall"], "s"),
+                    f"{p['wall_delta']:+.2f}s" if p["wall_delta"] is not None else "n/a",
+                    f"{p['base_failed']} → {p['arm_failed']}",
+                ]
+            )
+        lines += _md_table(
+            ["Task", "Arm", f"{base_arm} cost", "Arm cost", "Δ cost",
+             f"{base_arm} wall", "Arm wall", "Δ wall", f"Failed ({base_arm} → arm)"],
+            pbody,
+        )
+        by_other: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for p in pairs:
+            by_other[p["arm"]].append(p)
+        lines += ["", "## Paired aggregates", ""]
+        abody: list[list[str]] = []
+        for arm, ps in sorted(by_other.items()):
+            dc = [p["cost_delta"] for p in ps]
+            dw = [p["wall_delta"] for p in ps if p["wall_delta"] is not None]
+            abody.append(
+                [
+                    arm,
+                    str(len(ps)),
+                    f"${statistics.fmean(dc):+.6f}",
+                    f"{_safe_mean(dw):+.2f}s" if _safe_mean(dw) is not None else "n/a",
+                ]
+            )
+        lines += _md_table(["Arm", "n", "Mean Δ cost", "Mean Δ wall"], abody)
+
+    models = _model_breakdown(rows)
+    lines += ["", "## Per-model breakdown", ""]
+    mbody: list[list[str]] = [
+        [m["model"], str(m["rows"]), m["arms"], f"${m['total_cost']:.6f}", _fmt(m["avg_wall"], "s")]
+        for m in models
+    ]
+    lines += _md_table(["Model", "Rows", "Arms", "Cost", "Avg wall"], mbody)
+    return "\n".join(lines) + "\n"
+
+
 def render_report(rows: list[dict[str, Any]], base_arm: str = "A") -> str:
     lines: list[str] = []
     arms = rows_by_arm(rows)
@@ -263,7 +369,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--ledger", default=DEFAULT_LEDGER, help="path to ledger.jsonl")
     ap.add_argument("--base-arm", default="A", help="baseline arm for pairing (default: A)")
     ap.add_argument("--json", action="store_true", help="emit the report as JSON instead of text")
+    ap.add_argument("--markdown", action="store_true", help="emit the report as GitHub-flavored markdown tables")
     args = ap.parse_args(argv)
+    if args.json and args.markdown:
+        print("error: --json and --markdown are mutually exclusive", file=sys.stderr)
+        return 2
     try:
         rows = load_rows(args.ledger)
     except (FileNotFoundError, ValueError) as exc:
@@ -271,6 +381,9 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if args.json:
         print(json.dumps(report_payload(rows, args.base_arm), indent=2, default=str))
+        return 0
+    if args.markdown:
+        print(render_markdown(rows, args.base_arm), end="")
         return 0
     print(render_report(rows, args.base_arm), end="")
     return 0
