@@ -10,6 +10,7 @@ from evals.intent_bench.dogfood_report import (
     load_rows,
     main,
     paired_stats,
+    render_markdown,
     render_report,
     report_payload,
     rows_by_arm,
@@ -188,3 +189,76 @@ def test_main_json_mode_emits_valid_json(tmp_path, capsys):
     assert rc == 0
     payload = json.loads(out)
     assert payload["rows"] == 2 and "arms" in payload and "models" in payload
+
+
+def _md_rows():
+    return [
+        _row("t1", "A", cost_usd=1.0, wall_seconds=10.0),
+        _row("t1", "D0-cascade", cost_usd=2.0, wall_seconds=20.0,
+             intent={"continuations": 2, "protocol_repairs": 1}),
+        _row("t2", "A", cost_usd=3.0, wall_seconds=None),
+        _row("t2", "D0-cascade", cost_usd=6.0, wall_seconds=40.0,
+             intent={"continuations": 0, "protocol_repairs": 0}),
+    ]
+
+
+def test_render_markdown_has_gfm_tables_and_sections():
+    text = render_markdown(_md_rows(), base_arm="A")
+    assert "## Per-arm totals" in text
+    assert "## Paired deltas (A vs other arms, per task)" in text
+    assert "## Paired aggregates" in text
+    assert "## Per-model breakdown" in text
+    # GFM separator row present
+    assert "| --- |" in text
+    # header row present
+    assert "| Arm | Rows | Failed | Cost |" in text
+    # paired per-task delta rendered with sign
+    assert "$+1.000000" in text
+    assert "$+3.000000" in text
+    # aggregates row for the non-base arm
+    assert "| D0-cascade | 2 | $+2.000000 |" in text
+
+
+def test_render_markdown_wall_delta_none_renders_na():
+    rows = [
+        _row("t1", "A", wall_seconds=None),
+        _row("t1", "D0-cascade", wall_seconds=5.0),
+    ]
+    text = render_markdown(rows, base_arm="A")
+    assert "n/a" in text
+
+
+def test_render_markdown_escapes_pipes_in_cells():
+    rows = [_row("ta|sk", "A"), _row("ta|sk", "D0-cascade", actor_model="mo|del")]
+    text = render_markdown(rows, base_arm="A")
+    assert "ta\\|sk" in text
+    assert "mo\\|del" in text
+    # no unescaped pipe inside a cell would break column count; escaped form present instead
+    assert "| ta|sk |" not in text
+
+
+def test_render_markdown_no_pairs_omits_paired_sections():
+    rows = [_row("t1", "A"), _row("t2", "D0-cascade")]  # disjoint tasks: no pairs
+    text = render_markdown(rows, base_arm="A")
+    assert "## Per-arm totals" in text
+    assert "Paired deltas" not in text
+    assert "Paired aggregates" not in text
+
+
+def test_main_markdown_flag_emits_markdown(tmp_path, capsys):
+    path = _write_ledger(tmp_path, _md_rows())
+    rc = main(["--ledger", path, "--markdown"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert out.startswith("# Dogfood report")
+    assert "| Arm | Rows |" in out
+    assert "## Paired aggregates" in out
+
+
+def test_main_json_and_markdown_reject_each_other(tmp_path, capsys):
+    path = _write_ledger(tmp_path, [_row("t1", "A")])
+    rc = main(["--ledger", path, "--json", "--markdown"])
+    captured = capsys.readouterr()
+    assert rc == 2
+    assert captured.out == ""
+    assert "mutually exclusive" in captured.err

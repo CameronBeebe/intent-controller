@@ -79,3 +79,9 @@ Every candidate assistant stop boundary `(session_id, msg_id)` followed by a use
 - **False-nag rate `< 5%`** on real `LEGIT_PHASE_BOUNDARY` and `SESSION_COMPLETE` turns.
 - **Premature-stop recall `>= 60%`** on real `PREMATURE_STOP` turns with **`>= 80%` precision** (and concrete `unmet_requirements` aligned with the actual user follow-up).
 - **Stage-1 fast-path clearance `>= 50%`** on clean completions so `provider: cascade` stays fast and cheap in daily interactive use.
+
+---
+
+## Future Note: Public-Repo Free-Tier Support (Open Model Research)
+- `prime-intellect/intellect-4:free` (`$0/$0`, 1M ctx, MIT open weights) is currently blocked on the main ZDR-enforced OpenRouter account (`zdr-violation-by-account`), while paid ZDR `prime-intellect/intellect-4` (`$0.10/$0.40`, `$0.01/M` cache reads) works out of the box.
+- **Worth revisiting later:** For **strictly public, no-secret workloads** (public repos like `intent-controller` / `diaspy`, synthetic `evals/intent_bench/` suites v1–v3, and large `N >= 10` multi-trial sweeps), routing through a dedicated non-ZDR key or OpenRouter privacy profile for `prime-intellect/intellect-4:free` would both eliminate actor API spend and contribute clean public agentic coding traces to Prime Intellect's open-weight `INTELLECT-4.1` research — while keeping the primary ZDR key strictly reserved for private repos, personal Hermes sessions, and unreleased research.
