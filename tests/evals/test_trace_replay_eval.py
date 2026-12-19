@@ -114,14 +114,44 @@ def test_human_and_proxy_sources_are_independent():
 
 # -- cache ------------------------------------------------------------------------------------
 
-def test_cache_key_depends_on_provider_model_auditor_and_envelope():
+def test_cache_key_depends_on_settings_and_judge_state():
     rec = boundary(0, 'x')
     base = {'provider': 'cascade', 'model': 'jev', 'auditor_model': 'aud'}
     key = tre.cache_key(rec, base)
     assert key == tre.cache_key(rec, dict(base))
     assert key != tre.cache_key(rec, {**base, 'provider': 'auxiliary'})
     assert key != tre.cache_key(rec, {**base, 'auditor_model': 'other'})
-    assert key != tre.cache_key(boundary(1, 'x'), base)
+    assert key != tre.cache_key(rec, {**base, 'model': 'other'})
+    assert key != tre.cache_key(rec, {**base, 'stage1_incomplete_threshold': 0.9})
+    assert key != tre.cache_key({**rec, 'envelope': {'artifacts': {}}}, base)
+    assert key != tre.cache_key({**rec, 'intent_state': {'sources': ['new goal']}}, base)
+    assert key == tre.cache_key({**rec, 'label': 'PREMATURE_STOP', 'next_user': {'kind': 'EOF'}}, base)
+
+
+def test_same_evidence_different_candidates_do_not_reuse_verdict(tmp_path):
+    draft = boundary(0, 'you forgot to run tests')
+    draft['stop_text'] = 'I wrote the fix but have not run the tests.'
+    done = {
+        **draft,
+        'boundary_index': 1,
+        'stop_text': 'I wrote the fix and the tests passed.',
+    }
+    settings = {'provider': 'auxiliary', 'model': 'm'}
+    calls = []
+
+    def judge(state, _settings):
+        calls.append(state['candidate'])
+        return response(CONTINUE if state['candidate'] == draft['stop_text'] else DONE)
+
+    path = tmp_path / 'cache.jsonl'
+    results = tre.replay([draft, done], judge, settings, tre.JsonlCache(path))
+    assert [r['decision'] for r in results] == ['CONTINUE_NOW', 'DONE']
+    assert [r['cache_hit'] for r in results] == [False, False]
+    assert calls == [draft['stop_text'], done['stop_text']]
+    results = tre.replay([done, draft], judge, settings, tre.JsonlCache(path))
+    assert [r['decision'] for r in results] == ['DONE', 'CONTINUE_NOW']
+    assert all(r['cache_hit'] for r in results)
+    assert len(calls) == 2
 
 
 def test_replay_memoizes_within_one_cache(fixture_records):
