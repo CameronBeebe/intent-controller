@@ -88,11 +88,42 @@ def _git_summary(ws: Path) -> dict[str, Any]:
     }
 
 
+def _verify_env(ws: Path, base_env: dict[str, str] | None = None) -> dict[str, str]:
+    """Strip Hermes runtime PYTHONPATH when verifying an external repo with its own .venv."""
+    env = dict(os.environ if base_env is None else base_env)
+    if (ws / '.venv').exists() and '/.hermes/installs/' in env.get('PYTHONPATH', ''):
+        env.pop('PYTHONPATH', None)
+        env.pop('VIRTUAL_ENV', None)
+    return env
+
+
+def _estimate_cost_usd(
+    *,
+    actor_model: str,
+    reported_cost: float,
+    prompt_tokens: int,
+    completion_tokens: int,
+) -> float:
+    if actor_model.endswith(':free'):
+        return 0.0
+    if reported_cost > 0:
+        return round(reported_cost, 6)
+    return round((prompt_tokens * 0.10 + completion_tokens * 0.50) / 1_000_000, 6)
+
+
 def _run_verify(ws: Path, cmd: str) -> dict[str, Any] | None:
     if not cmd:
         return None
     try:
-        p = subprocess.run(shlex.split(cmd), cwd=ws, capture_output=True, text=True, timeout=120, check=False)
+        p = subprocess.run(
+            shlex.split(cmd),
+            cwd=ws,
+            env=_verify_env(ws),
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
         tail = ((p.stdout or '') + '\n' + (p.stderr or '')).strip()[-800:]
         return {'exit_code': p.returncode, 'passed': p.returncode == 0, 'output_tail': tail}
     except subprocess.TimeoutExpired:
@@ -110,6 +141,7 @@ def execute_worker_inprocess(
     judge_model: str,
     auditor_model: str,
     max_iterations: int,
+    max_tokens: int,
     verify_cmd: str,
 ) -> dict[str, Any]:
     from hermes_cli.config import atomic_config_write, load_config
@@ -153,7 +185,7 @@ def execute_worker_inprocess(
         persistence=db,
         enabled_toolsets=['file', 'terminal'],
         max_iterations=max_iterations,
-        max_tokens=4096,
+        max_tokens=max_tokens,
         skip_context_files=True,
         skip_memory=True,
         skip_background_review=True,
@@ -188,8 +220,12 @@ def execute_worker_inprocess(
     prompt_tokens = int(getattr(agent, 'session_prompt_tokens', 0) or 0)
     completion_tokens = int(getattr(agent, 'session_completion_tokens', 0) or 0)
     reported_cost = float(getattr(agent, 'session_estimated_cost_usd', 0.0) or 0.0)
-    fallback_upper = round((prompt_tokens * 0.10 + completion_tokens * 0.50) / 1_000_000, 6)
-    usd = round(reported_cost, 6) if reported_cost > 0 else fallback_upper
+    usd = _estimate_cost_usd(
+        actor_model=actor_model,
+        reported_cost=reported_cost,
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+    )
 
     agent.close()
     db.close()
@@ -265,6 +301,7 @@ def _spawn_arm(
     judge_model: str,
     auditor_model: str,
     max_iterations: int,
+    max_tokens: int,
     verify_cmd: str,
     timeout_s: int,
 ) -> dict[str, Any]:
@@ -283,6 +320,7 @@ def _spawn_arm(
         '--judge-model', judge_model,
         '--auditor-model', auditor_model,
         '--max-iterations', str(max_iterations),
+        '--max-tokens', str(max_tokens),
         '--verify-cmd', verify_cmd,
     ]
     repo_root = Path(__file__).resolve().parents[2]
@@ -320,6 +358,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument('--judge-model', default=DEFAULT_JUDGE_MODEL)
     ap.add_argument('--auditor-model', default='thinkingmachines/inkling-2-small')
     ap.add_argument('--max-iterations', type=int, default=20)
+    ap.add_argument('--max-tokens', type=int, default=4096)
+    ap.add_argument('--sequential', action='store_true', help='run arms sequentially (avoids :free 429 limits)')
+    ap.add_argument('--arm-delay', type=float, default=0.0, help='seconds to sleep between sequential arms')
     ap.add_argument('--verify-cmd', default='')
     ap.add_argument('--timeout', type=int, default=420)
     ap.add_argument('--out', default='')
@@ -342,7 +383,7 @@ def main(argv: list[str] | None = None) -> int:
             task_id=args.task_id, arm=args.arm, turns=turns,
             actor_model=args.model, judge_model=args.judge_model,
             auditor_model=args.auditor_model, max_iterations=args.max_iterations,
-            verify_cmd=args.verify_cmd,
+            max_tokens=args.max_tokens, verify_cmd=args.verify_cmd,
         )
         return 0
 
@@ -358,18 +399,33 @@ def main(argv: list[str] | None = None) -> int:
     turns_file.write_text(json.dumps(turns, indent=2), encoding='utf-8')
 
     results: list[dict[str, Any]] = []
-    with ThreadPoolExecutor(max_workers=len(arms)) as pool:
-        futs = [
-            pool.submit(
-                _spawn_arm, run_dir=run_dir, arm=arm, repo=repo, workdir=workdir, ref=args.ref,
-                task_id=args.task_id, turns_file=turns_file, actor_model=args.model,
-                judge_model=args.judge_model, auditor_model=args.auditor_model,
-                max_iterations=args.max_iterations, verify_cmd=args.verify_cmd, timeout_s=args.timeout,
+    if args.sequential or len(arms) <= 1:
+        for idx, arm in enumerate(arms):
+            if idx > 0 and args.arm_delay > 0:
+                time.sleep(args.arm_delay)
+            results.append(
+                _spawn_arm(
+                    run_dir=run_dir, arm=arm, repo=repo, workdir=workdir, ref=args.ref,
+                    task_id=args.task_id, turns_file=turns_file, actor_model=args.model,
+                    judge_model=args.judge_model, auditor_model=args.auditor_model,
+                    max_iterations=args.max_iterations, max_tokens=args.max_tokens,
+                    verify_cmd=args.verify_cmd, timeout_s=args.timeout,
+                )
             )
-            for arm in arms
-        ]
-        for fut in as_completed(futs):
-            results.append(fut.result())
+    else:
+        with ThreadPoolExecutor(max_workers=len(arms)) as pool:
+            futs = [
+                pool.submit(
+                    _spawn_arm, run_dir=run_dir, arm=arm, repo=repo, workdir=workdir, ref=args.ref,
+                    task_id=args.task_id, turns_file=turns_file, actor_model=args.model,
+                    judge_model=args.judge_model, auditor_model=args.auditor_model,
+                    max_iterations=args.max_iterations, max_tokens=args.max_tokens,
+                    verify_cmd=args.verify_cmd, timeout_s=args.timeout,
+                )
+                for arm in arms
+            ]
+            for fut in as_completed(futs):
+                results.append(fut.result())
 
     results.sort(key=lambda r: arms.index(r['arm']))
     ledger_path = Path(args.ledger)
