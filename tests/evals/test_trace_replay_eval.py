@@ -369,3 +369,152 @@ def test_pareto_threshold_values(fixture_records, tmp_path, monkeypatch):
     # With inc=0.7, at threshold 0.7 we should trigger (>= 0.7)
     # Since we have one PREMATURE case, recall should be 1.0
     assert threshold_07_result['recall'] == 1.0
+
+
+# -- statistical uncertainty ----------------------------------------------------
+
+CONTINUOUS = [0.13, 0.42, 0.77, 0.05, 0.61, 0.33, 0.9, 0.28, 0.55, 0.19]
+
+
+def test_bootstrap_ci_is_deterministic_under_seed():
+    first = tre.bootstrap_ci(CONTINUOUS, n_resamples=200, seed=1)
+    second = tre.bootstrap_ci(CONTINUOUS, n_resamples=200, seed=1)
+    other = tre.bootstrap_ci(CONTINUOUS, n_resamples=200, seed=2)
+    assert first == second
+    assert first != other
+    low, high = first
+    assert low <= high
+
+
+def test_bootstrap_ci_defaults_alpha_and_resamples():
+    lo, hi = tre.bootstrap_ci([0.0, 1.0])
+    assert lo <= hi and 0.0 <= lo <= 1.0 and 0.0 <= hi <= 1.0
+    assert tre.bootstrap_ci([1.0, 1.0, 1.0]) == (1.0, 1.0)
+    assert tre.bootstrap_ci([0.25]) == (0.25, 0.25)
+
+
+def test_bootstrap_ci_interval_covers_sample_mean():
+    mean = sum(CONTINUOUS) / len(CONTINUOUS)
+    low, high = tre.bootstrap_ci(CONTINUOUS, n_resamples=500, seed=3)
+    assert low <= mean <= high
+
+
+def test_bootstrap_ci_empty_yields_none_none():
+    assert tre.bootstrap_ci([]) == (None, None)
+    assert tre.bootstrap_ci([], n_resamples=50, seed=1) == (None, None)
+
+
+def test_bootstrap_ci_rejects_bad_arguments():
+    for kwargs in ({'n_resamples': 1}, {'alpha': 0.0}, {'alpha': 1.0}, {'alpha': 1.5}):
+        with pytest.raises(ValueError):
+            tre.bootstrap_ci([0.5], **kwargs)
+
+
+@pytest.mark.parametrize('b,c,expected', [
+    (0, 0, 1.0),
+    (1, 0, 1.0),
+    (2, 0, 0.5),
+    (5, 0, 0.0625),
+    (3, 1, 0.625),
+    (4, 1, 0.375),
+    (1, 1, 1.0),
+    (9, 2, 134 / 2048),
+])
+def test_mcnemar_exact_hand_computed_binomial(b, c, expected):
+    assert tre.mcnemar_exact(b, c) == pytest.approx(expected, abs=1e-12)
+
+
+def test_mcnemar_exact_is_symmetric_and_capped():
+    assert tre.mcnemar_exact(9, 2) == tre.mcnemar_exact(2, 9)
+    assert tre.mcnemar_exact(10, 10) == 1.0
+    assert tre.mcnemar_exact(50, 50) == 1.0
+    p = tre.mcnemar_exact(100, 50)
+    assert 0.0 < p < 1.0
+
+
+def test_mcnemar_exact_rejects_negative_counts():
+    for b, c in ((-1, 5), (5, -1), (-3, -3)):
+        with pytest.raises(ValueError):
+            tre.mcnemar_exact(b, c)
+
+
+def test_ci_flag_adds_intervals_to_report(fixture_records, tmp_path, monkeypatch):
+    def fake_assess(state, settings):
+        idx = int(state['candidate'].split()[1])
+        return dict(FIXTURE_RESPONSES[idx])
+    monkeypatch.setattr(tre, 'assess', fake_assess)
+    src = _write_input(tmp_path / 'in.jsonl', fixture_records)
+    report_path = tmp_path / 'report.json'
+    argv = ['--input', str(src), '--report', str(report_path), '--ci']
+    assert tre.main(argv) == 0
+    report = json.loads(report_path.read_text(encoding='utf-8'))
+    for src_name in ('proxy', 'human'):
+        ps = report['sources'][src_name]['premature_stop']
+        assert 'precision_ci' in ps and 'recall_ci' in ps
+        assert 'false_nag_rate_ci' in report['sources'][src_name]
+        for ci in (ps['precision_ci'], ps['recall_ci'],
+                   report['sources'][src_name]['false_nag_rate_ci']):
+            if ci is None:
+                continue
+            assert len(ci) == 2 and ci[0] <= ci[1]
+            assert all(0.0 <= v <= 1.0 for v in ci)
+
+
+def test_without_ci_flag_report_has_no_intervals(fixture_records, tmp_path, monkeypatch):
+    def fake_assess(state, settings):
+        return dict(FIXTURE_RESPONSES[int(state['candidate'].split()[1])])
+    monkeypatch.setattr(tre, 'assess', fake_assess)
+    src = _write_input(tmp_path / 'in.jsonl', fixture_records)
+    report_path = tmp_path / 'report.json'
+    argv = ['--input', str(src), '--report', str(report_path)]
+    assert tre.main(argv) == 0
+    report = json.loads(report_path.read_text(encoding='utf-8'))
+    for src_name in ('proxy', 'human'):
+        assert 'precision_ci' not in report['sources'][src_name]['premature_stop']
+        assert 'recall_ci' not in report['sources'][src_name]['premature_stop']
+        assert 'false_nag_rate_ci' not in report['sources'][src_name]
+
+
+def test_ci_seed_is_reproducible_across_runs(fixture_records, tmp_path, monkeypatch):
+    def fake_assess(state, settings):
+        return dict(FIXTURE_RESPONSES[int(state['candidate'].split()[1])])
+    monkeypatch.setattr(tre, 'assess', fake_assess)
+    src = _write_input(tmp_path / 'in.jsonl', fixture_records)
+    report_path = tmp_path / 'report.json'
+    argv = ['--input', str(src), '--report', str(report_path), '--ci', '--ci-seed', '7']
+    assert tre.main(argv) == 0
+    first = json.loads(report_path.read_text(encoding='utf-8'))
+    assert tre.main(argv) == 0
+    second = json.loads(report_path.read_text(encoding='utf-8'))
+    for src_name in ('proxy', 'human'):
+        ps1 = first['sources'][src_name]['premature_stop']
+        ps2 = second['sources'][src_name]['premature_stop']
+        assert ps1['precision_ci'] == ps2['precision_ci']
+        assert ps1['recall_ci'] == ps2['recall_ci']
+        assert (first['sources'][src_name]['false_nag_rate_ci']
+                == second['sources'][src_name]['false_nag_rate_ci'])
+
+
+def test_ci_seed_wires_into_score(fixture_records, tmp_path, monkeypatch):
+    def fake_assess(state, settings):
+        return dict(FIXTURE_RESPONSES[int(state['candidate'].split()[1])])
+    monkeypatch.setattr(tre, 'assess', fake_assess)
+    src = _write_input(tmp_path / 'in.jsonl', fixture_records)
+    report_path = tmp_path / 'report.json'
+    argv = ['--input', str(src), '--report', str(report_path), '--ci', '--ci-seed', '7']
+    assert tre.main(argv) == 0
+    report = json.loads(report_path.read_text(encoding='utf-8'))
+    results, _ = _replay(fixture_records)
+    direct = tre.score(results, 'proxy', ci=True, ci_seed=7)
+    ps = report['sources']['proxy']['premature_stop']
+    assert ps['precision_ci'] == direct['premature_stop']['precision_ci']
+    assert ps['recall_ci'] == direct['premature_stop']['recall_ci']
+    assert report['sources']['proxy']['false_nag_rate_ci'] == direct['false_nag_rate_ci']
+
+
+def test_ci_is_null_when_denominator_empty():
+    m = tre.score([], 'human', ci=True)
+    assert m['premature_stop']['precision_ci'] is None
+    assert m['premature_stop']['recall_ci'] is None
+    assert m['false_nag_rate_ci'] is None
+    assert tre.bootstrap_ci([]) == (None, None)

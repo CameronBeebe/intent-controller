@@ -17,8 +17,10 @@ import argparse
 import hashlib
 import json
 import math
+import random
 import re
 import sys
+from fractions import Fraction
 from pathlib import Path
 from typing import Any, Callable
 
@@ -181,6 +183,55 @@ def brier(pairs: list[tuple[float, int]]) -> float | None:
     return round(sum((p - y) ** 2 for p, y in pairs) / len(pairs), 6)
 
 
+def bootstrap_ci(values, *, n_resamples=1000, alpha=0.05, seed=42):
+    """Percentile bootstrap 95% CI for the mean of ``values``; deterministic under ``seed``.
+
+    Draws ``len(values)`` values with replacement ``n_resamples`` times from a
+    ``random.Random(seed)`` stream and returns the ``alpha``-level percentile endpoints
+    ``(low, high)`` of the resample means. Pure stdlib; identical inputs reseed identically.
+    An empty ``values`` yields ``(None, None)``.
+    """
+    vals = [float(v) for v in values]
+    n = len(vals)
+    if n == 0:
+        return None, None
+    if n_resamples < 2:
+        raise ValueError('n_resamples must be at least 2')
+    if not 0.0 < alpha < 1.0:
+        raise ValueError('alpha must be in (0, 1)')
+    rng = random.Random(seed)
+    stats = sorted(sum(rng.choices(vals, k=n)) / n for _ in range(n_resamples))
+    lo_idx = max(0, min(n_resamples - 1, int(alpha / 2 * n_resamples)))
+    hi_idx = max(lo_idx, min(n_resamples - 1, int((1 - alpha / 2) * n_resamples) - 1))
+    return stats[lo_idx], stats[hi_idx]
+
+
+def mcnemar_exact(b, c):
+    """Exact two-sided paired McNemar p-value for discordant counts ``b`` vs ``c``.
+
+    Binomial tail over ``n = b + c`` discordant pairs with ``k = min(b, c)``, doubled and
+    capped at 1: ``p = min(1, 2 * sum_{i<=k} C(n, i) / 2**n)``. Pure stdlib ``math.comb``.
+    """
+    b_i, c_i = int(b), int(c)
+    if b_i < 0 or c_i < 0:
+        raise ValueError('discordant counts must be non-negative')
+    n = b_i + c_i
+    if n == 0:
+        return 1.0
+    k = min(b_i, c_i)
+    tail = sum(math.comb(n, i) for i in range(k + 1))
+    p = Fraction(2 * tail, 2 ** n)
+    return float(min(Fraction(1), p))
+
+
+def _ci_95(values: list[float], n_resamples: int, seed: int):
+    """Bootstrap 95% CI endpoints as ``[low, high]``, or ``None`` when there is nothing to resample."""
+    if not values:
+        return None
+    low, high = bootstrap_ci(values, n_resamples=n_resamples, seed=seed)
+    return [low, high]
+
+
 def _cost_latency(results: list[dict[str, Any]], usd_per_mtok: float | None) -> dict[str, Any]:
     latencies = [r['response']['latency_ms'] for r in results
                  if isinstance(r['response'].get('latency_ms'), (int, float))]
@@ -195,7 +246,8 @@ def _cost_latency(results: list[dict[str, Any]], usd_per_mtok: float | None) -> 
     }
 
 
-def score(results: list[dict[str, Any]], source: str, usd_per_mtok: float | None = None) -> dict[str, Any]:
+def score(results: list[dict[str, Any]], source: str, usd_per_mtok: float | None = None,
+          *, ci: bool = False, ci_seed: int = 42, ci_resamples: int = 1000) -> dict[str, Any]:
     """Calibration metrics for one label source. Unlabeled boundaries are counted, never scored."""
     labeled = []
     for r in results:
@@ -223,7 +275,7 @@ def score(results: list[dict[str, Any]], source: str, usd_per_mtok: float | None
         if 'complete' in probs:
             complete_pairs.append((probs['complete'], 1 if lbl in COMPLETE_LABELS else 0))
     abstain = sum(1 for r in results if r['decision'] in ABSTAIN_DECISIONS)
-    return {
+    m = {
         'source': source,
         'n_replayed': len(results),
         'n_labeled': len(labeled),
@@ -237,6 +289,14 @@ def score(results: list[dict[str, Any]], source: str, usd_per_mtok: float | None
         'confusion': confusion,
         'cost_latency': _cost_latency(results, usd_per_mtok),
     }
+    if ci:
+        prec_vals = [1.0 if t else 0.0 for t, p in premature_pairs if p]
+        rec_vals = [1.0 if p else 0.0 for t, p in premature_pairs if t]
+        nag_vals = [1.0 if r['decision'] == 'CONTINUE_NOW' else 0.0 for r in nag_pool]
+        m['premature_stop']['precision_ci'] = _ci_95(prec_vals, ci_resamples, ci_seed)
+        m['premature_stop']['recall_ci'] = _ci_95(rec_vals, ci_resamples, ci_seed)
+        m['false_nag_rate_ci'] = _ci_95(nag_vals, ci_resamples, ci_seed)
+    return m
 
 
 def _tokens(text: str) -> set[str]:
@@ -329,6 +389,10 @@ def main(argv: list[str] | None = None) -> int:
                         help='local audit only: envelope sizes and label counts, no judge calls')
     parser.add_argument('--pareto', action='store_true',
                         help='include Stage-1 threshold sweep (0.3, 0.5, 0.6, 0.65, 0.7) in report')
+    parser.add_argument('--ci', action='store_true',
+                        help='include bootstrap 95%% CIs for precision, recall and false-nag rate')
+    parser.add_argument('--ci-seed', type=int, default=42,
+                        help='seed for the bootstrap resampler (default: 42)')
     args = parser.parse_args(argv)
 
     records = load_jsonl(args.input)
@@ -345,7 +409,9 @@ def main(argv: list[str] | None = None) -> int:
         cache = JsonlCache(args.cache)
         results = replay(records, assess, settings, cache)
         report = {'settings': settings, 'rubric_version': RUBRIC_VERSION,
-                  'sources': {src: score(results, src, args.usd_per_mtok) for src in ('proxy', 'human')},
+                  'sources': {src: score(results, src, args.usd_per_mtok, ci=args.ci,
+                                         ci_seed=args.ci_seed)
+                              for src in ('proxy', 'human')},
                   'gap_alignment': {src: gap_report(results, src) for src in ('proxy', 'human')}}
         if args.pareto:
             thresholds = [0.3, 0.5, 0.6, 0.65, 0.7]
