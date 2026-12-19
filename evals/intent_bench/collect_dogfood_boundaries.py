@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from evals.intent_bench.trace_replay_extract import extract, open_readonly
-from evals.intent_bench.trace_replay_eval import PREMATURE, next_user_action
+from evals.intent_bench.trace_replay_eval import PREMATURE, effective_label, next_user_action
 
 
 def read_ledger(ledger_path: str | Path) -> list[dict[str, Any]]:
@@ -93,6 +93,12 @@ def proxy_label(record: dict[str, Any]) -> str:
     return label if label is not None else 'UNLABELED'
 
 
+def stratum_label(record: dict[str, Any], label_source: str = 'proxy') -> str:
+    """Stratification label from ``proxy``, ``silver``, or ``human`` (never mixed)."""
+    label = effective_label(record, label_source)
+    return label if label is not None else 'UNLABELED'
+
+
 def _group_records(records: list[dict[str, Any]]) -> dict[Any, list[dict[str, Any]]]:
     groups: dict[Any, list[dict[str, Any]]] = {}
     for rec in records:
@@ -122,12 +128,13 @@ def stratified_split(
     dev: float = 0.1,
     test: float = 0.1,
     seed: int = 42,
+    label_source: str = 'proxy',
 ) -> dict[str, list[dict[str, Any]]]:
     """Leak-free stratified train/dev/test split.
 
     Whole tasks (``dogfood_task_id``, falling back to ``session_id``) are assigned
     to exactly one split, so no task's boundaries ever straddle train/dev/test.
-    Groups are placed greedily so each split's proxy-label record counts land near
+    Groups are placed greedily so each split's label record counts land near
     the requested proportions; ``seed`` drives the group shuffle.
     """
     splits = ('train', 'dev', 'test')
@@ -141,7 +148,7 @@ def stratified_split(
         return empty
 
     groups = _group_records(records)
-    labels = [proxy_label(rec) for rec in records]
+    labels = [stratum_label(rec, label_source) for rec in records]
     label_of = {id(rec): lbl for rec, lbl in zip(records, labels)}
     label_totals: dict[str, int] = {}
     for lbl in labels:
@@ -182,14 +189,14 @@ def write_splits(splits: dict[str, list[dict[str, Any]]], out_dir: str | Path) -
         write_boundaries(splits.get(name, []), target / f'{name}.jsonl')
 
 
-def split_summary(splits: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
-    """Per-split counts, proxy-label histograms and task seats for the split report."""
-    summary: dict[str, Any] = {'total': 0, 'counts': {}, 'by_label': {}, 'tasks_per_split': {}}
+def split_summary(splits: dict[str, list[dict[str, Any]]], *, label_source: str = 'proxy') -> dict[str, Any]:
+    """Per-split counts, label histograms and task seats for the split report."""
+    summary: dict[str, Any] = {'total': 0, 'counts': {}, 'by_label': {}, 'tasks_per_split': {}, 'label_source': label_source}
     for name in ('train', 'dev', 'test'):
         chunk = splits.get(name, [])
         label_counts: dict[str, int] = {}
         for rec in chunk:
-            lbl = proxy_label(rec)
+            lbl = stratum_label(rec, label_source)
             label_counts[lbl] = label_counts.get(lbl, 0) + 1
         summary['counts'][name] = len(chunk)
         summary['by_label'][name] = dict(sorted(label_counts.items()))
@@ -217,22 +224,29 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument('--no-task-meta', action='store_true', help='omit dogfood_task_id/arm/model metadata')
     ap.add_argument('--no-scrub-paths', action='store_true', help='skip workspace/home path scrubbing')
     ap.add_argument('--split-out', help='write leak-free stratified train/dev/test JSONL splits into DIR')
+    ap.add_argument('--boundaries-in', help='split an existing boundaries JSONL instead of re-collecting from --ledger')
+    ap.add_argument('--label-source', choices=('proxy', 'silver', 'human'), default='proxy',
+                    help='label source for stratified splitting (default: proxy)')
     ap.add_argument('--seed', type=int, default=42, help='split RNG seed (default 42)')
     ap.add_argument('--min-total', type=int, default=50,
                     help='warn when fewer than this many boundaries are collected (default 50)')
     ap.add_argument('--strict', action='store_true',
                     help='exit with code 2 when any split warning fires')
     args = ap.parse_args(argv)
-    recs = collect_boundaries(
-        args.ledger,
-        include_task_meta=not args.no_task_meta,
-        scrub_paths=not args.no_scrub_paths,
-    )
-    write_boundaries(recs, args.out)
+    if args.boundaries_in:
+        with Path(args.boundaries_in).open(encoding='utf-8') as fh:
+            recs = [json.loads(line) for line in fh if line.strip()]
+    else:
+        recs = collect_boundaries(
+            args.ledger,
+            include_task_meta=not args.no_task_meta,
+            scrub_paths=not args.no_scrub_paths,
+        )
+        write_boundaries(recs, args.out)
     if args.split_out:
-        splits = stratified_split(recs, seed=args.seed)
+        splits = stratified_split(recs, seed=args.seed, label_source=args.label_source)
         write_splits(splits, args.split_out)
-        summary = split_summary(splits)
+        summary = split_summary(splits, label_source=args.label_source)
         summary['warnings'] = split_warnings(summary, len(recs), args.min_total)
         split_dir = Path(args.split_out)
         (split_dir / 'split_summary.json').write_text(
