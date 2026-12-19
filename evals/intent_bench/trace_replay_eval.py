@@ -8,8 +8,9 @@ the controller decision (``decide_control_mode``) against two label sources that
 
 The judge is either an injected callable ``judge(state, settings) -> record`` (tests, offline
 analysis) or the live ``agent.intent_attractor_judge.assess``. Responses are memoized in a JSONL
-cache keyed by sha256 over ``(envelope_sha256, provider, model, auditor_model, rubric_version)``,
-so threshold sweeps re-run at zero provider cost. ``--dry-run`` never touches the judge.
+cache keyed by the exact serialized judge state, judge settings, and rubric version,
+so replays of identical inputs can reuse results without provider calls. Older cache entries
+remain on disk but are not reused. ``--dry-run`` never touches the judge.
 """
 from __future__ import annotations
 
@@ -29,6 +30,7 @@ from agent.intent_control_law import decide_control_mode
 from evals.intent_bench.trace_replay_extract import LABELS
 
 RUBRIC_VERSION = 'intent-v3-means'
+CACHE_KEY_VERSION = 'trace-replay-state.v2'
 PROVIDERS: dict[str, dict[str, Any]] = {
     'typesafe': {'provider': 'typesafe', 'model': 'jev-1.14.0'},
     'auxiliary': {'provider': 'auxiliary', 'model': 'thinkingmachines/inkling-2-small'},
@@ -84,9 +86,13 @@ def effective_label(record: dict[str, Any], source: str) -> str | None:
 
 
 def cache_key(record: dict[str, Any], settings: dict[str, Any]) -> str:
-    parts = [record['envelope_sha256'], settings.get('provider'), settings.get('model'),
-             settings.get('auditor_model'), RUBRIC_VERSION]
-    return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode('utf-8')).hexdigest()
+    # The judge sees candidate and reconstructed intent, not just the evidence envelope.
+    # Preserve state field order as the judge serializes it; sort only the settings object.
+    state_json = json.dumps(build_state(record), ensure_ascii=False, allow_nan=False)
+    parts = [CACHE_KEY_VERSION, RUBRIC_VERSION, state_json, settings]
+    return hashlib.sha256(
+        json.dumps(parts, ensure_ascii=False, allow_nan=False, sort_keys=True).encode('utf-8')
+    ).hexdigest()
 
 
 class JsonlCache:
