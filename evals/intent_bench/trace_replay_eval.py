@@ -80,6 +80,11 @@ def effective_label(record: dict[str, Any], source: str) -> str | None:
         if label is not None and label not in LABELS:
             raise ValueError(f'invalid human label {label!r} at boundary {record.get("boundary_index")}')
         return label
+    if source == 'silver':
+        label = record.get('silver_label')
+        if label is not None and label not in LABELS:
+            raise ValueError(f'invalid silver label {label!r} at boundary {record.get("boundary_index")}')
+        return label
     if source == 'proxy':
         return next_user_action(record)
     raise ValueError(f'unknown label source: {source}')
@@ -370,6 +375,7 @@ def dry_run_audit(records: list[dict[str, Any]]) -> dict[str, Any]:
         'dry_run': True, 'n_boundaries': len(records),
         'envelope_bytes_total': sum(sizes), 'envelope_bytes_max': max(sizes, default=0),
         'proxy_label_counts': _label_counts(records, 'proxy'),
+        'silver_label_counts': _label_counts(records, 'silver'),
         'human_label_counts': _label_counts(records, 'human'),
     }
 
@@ -414,16 +420,17 @@ def main(argv: list[str] | None = None) -> int:
             settings['auditor_model'] = args.auditor_model
         cache = JsonlCache(args.cache)
         results = replay(records, assess, settings, cache)
+        sources = ('proxy', 'silver', 'human') if any(r.get('silver_label') for r in records) else ('proxy', 'human')
         report = {'settings': settings, 'rubric_version': RUBRIC_VERSION,
                   'sources': {src: score(results, src, args.usd_per_mtok, ci=args.ci,
                                          ci_seed=args.ci_seed)
-                              for src in ('proxy', 'human')},
-                  'gap_alignment': {src: gap_report(results, src) for src in ('proxy', 'human')}}
+                              for src in sources},
+                  'gap_alignment': {src: gap_report(results, src) for src in sources}}
         if args.pareto:
             thresholds = [0.3, 0.5, 0.6, 0.65, 0.7]
             report['pareto_sweep'] = {
-                src: threshold_pareto(results, src, thresholds) 
-                for src in ('proxy', 'human')
+                src: threshold_pareto(results, src, thresholds)
+                for src in sources
             }
     text = json.dumps(report, indent=2, sort_keys=True)
     if args.report:
