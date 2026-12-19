@@ -85,3 +85,20 @@ Every candidate assistant stop boundary `(session_id, msg_id)` followed by a use
 ## Future Note: Public-Repo Free-Tier Support (Open Model Research)
 - `prime-intellect/intellect-4:free` (`$0/$0`, 1M ctx, MIT open weights) is currently blocked on the main ZDR-enforced OpenRouter account (`zdr-violation-by-account`), while paid ZDR `prime-intellect/intellect-4` (`$0.10/$0.40`, `$0.01/M` cache reads) works out of the box.
 - **Worth revisiting later:** For **strictly public, no-secret workloads** (public repos like `intent-controller` / `diaspy`, synthetic `evals/intent_bench/` suites v1–v3, and large `N >= 10` multi-trial sweeps), routing through a dedicated non-ZDR key or OpenRouter privacy profile for `prime-intellect/intellect-4:free` would both eliminate actor API spend and contribute clean public agentic coding traces to Prime Intellect's open-weight `INTELLECT-4.1` research — while keeping the primary ZDR key strictly reserved for private repos, personal Hermes sessions, and unreleased research.
+
+### Interpreting the offline routing sweep
+
+`trace_replay_eval --pareto` uses the actual completion-time cascade gate on
+recorded Stage-1 answers (or available standalone TypeSafe/Jev answers). An
+auxiliary final response is not a Stage-1 substitute. Missing snapshots are
+reported separately and excluded from routing denominators. Valid WAIT, BLOCKED
+and DONE decisions bypass Stage 2; clear CONTINUE routes independent of the
+threshold. Thresholds affect ambiguous cases, so the results can differ from a
+simple incomplete-posterior screen.
+
+`premature_stop_route_recall` means the fraction of labeled premature stops
+that the gate would send to a configured auditor, not the fraction corrected by
+an auditor. `stage2_route_rate` is a routing diagnostic, not measured calls or
+cost. A counterfactual final-decision evaluation needs an auditor response on
+every case that any tested setting could route. Report final CONTINUE decisions
+on labeled holds separately from false nags at legitimate completion boundaries.
