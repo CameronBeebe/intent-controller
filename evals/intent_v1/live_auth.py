@@ -5,7 +5,7 @@ from typing import Any
 
 DEFAULT_MODEL = 'anthropic/claude-haiku-5.5'
 MODELS = (DEFAULT_MODEL, 'openai/gpt-6-luna')
-JUDGE_MODEL = 'jev-1.14.0'
+JUDGE_MODEL = 'jev-1.16.0'
 ACTOR_BASE = 'https://openrouter.ai/api/v1'
 JUDGE_BASE = 'https://api.typesafe.ai/v1'
 

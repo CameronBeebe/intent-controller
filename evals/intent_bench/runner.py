@@ -26,7 +26,7 @@ from evals.intent_bench.tasks_v3 import TASKS_V3
 ALL_TASKS: dict[str, BenchTask] = {**TASKS_V1, **TASKS_V2, **TASKS_V3}
 DEFAULT_ACTOR_MODEL = 'thinkingmachines/inkling-2-small'
 DEFAULT_AUDITOR_MODEL = 'thinkingmachines/inkling-2-small'
-DEFAULT_JUDGE_MODEL = 'jev-1.14.0'
+DEFAULT_JUDGE_MODEL = 'jev-1.16.0'
 
 
 def arm_config(arm: str, judge_model: str) -> dict[str, Any]:
