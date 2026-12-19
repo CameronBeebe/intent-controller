@@ -275,7 +275,9 @@ def control_requirement(state, messages):
     if mode == 'update':
         return (
             f'REQUIRED FIRST: call intent_control(revision={revision}, mode=update, transition=act|finish, '
-            'proposal={update_type, fields, operations?}) (use fields={} with no operations for presentation/ambiguous). '
+            'proposal={update_type, fields, operations?}) '
+            '(use update_type="refinement" for partial field updates, "replacement" with full outcome/fields for a new objective, '
+            'or fields={} with no operations for presentation/ambiguous). '
             'Reconcile the current user request with the saved interpretation; preserve manual fields/pins and constraints.'
         )
     return (
@@ -411,6 +413,17 @@ def reject(agent, message, messages, reason):
             f'intent_control(revision={state["revision"]}, mode="update", transition="finish", '
             f'proposal={{"update_type": "presentation", "fields": {{}}}}).'
         )
+    elif state and reason == 'replacement requires a complete objective':
+        fix_hint = (
+            f'Use update_type="refinement" for partial field updates, or provide a nonblank "outcome" '
+            f'field when using update_type="replacement" (revision={state["revision"]}).'
+        )
+    elif not calls:
+        fix_hint = (
+            'Your previous reply emitted text with NO tool call. '
+            'Do not reply with prose or "Current intent checkpoint." — emit an intent_control(...) tool call now. '
+            + fix_hint
+        )
     if calls:
         row, _ = stage_tool_call_message(agent, assistant_message=message, finish_reason='tool_calls', messages=messages)
         append_message(messages, row)
@@ -426,7 +439,8 @@ def reject(agent, message, messages, reason):
         agent._intent_consecutive_repairs = getattr(agent, '_intent_consecutive_repairs', 0) + 1
     agent._intent_final_declared = False
     state['protocol'] = {'version': 2, 'owner': 'actor', 'status': 'repair_required',
-                         'reason': reason, 'repairs': agent._intent_protocol_repairs}
+                         'reason': reason, 'hint': fix_hint, 'had_calls': bool(calls),
+                         'repairs': agent._intent_protocol_repairs}
     store = agent._intent_attractor
     store.save(state, state['revision'])
     from agent.intent_attractor_judge import redact_evidence

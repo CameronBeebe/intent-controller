@@ -410,3 +410,42 @@ def test_new_steer_requires_update_once_without_auxiliary_call(harness):
     assert not result['failed']
     assert len(real_sources(result['messages'])) == 2
     assert not any(c.kwargs.get('task') == 'intent_extraction' for c in h.aux.call_args_list)
+
+
+def test_repair_emits_no_tool_call_echo_hint_and_recovers(harness):
+    h = harness
+    h.probabilities.append({'complete': .99})
+    h.agent.client.chat.completions.create.side_effect = [
+        _mock_response(content='Current intent checkpoint.'),
+        _mock_response(tool_calls=[declaration(0, mode='create', transition='finish', proposal=PROPOSAL)]),
+        _mock_response(content='Done cleanly.')]
+    result = h.agent.run_conversation('Summarize the file.')
+    assert not result['failed']
+    assert h.agent._intent_protocol_repairs == 1
+    repair_msgs = [m['content'] for m in result['messages'] if m.get('role') == 'user' and 'Repair:' in (m.get('content') or '')]
+    assert any('NO tool call' in text and 'Current intent checkpoint.' in text for text in repair_msgs)
+    assert not any('Retry rejected actions' in text for text in repair_msgs)
+
+
+def test_repair_emits_refinement_hint_for_incomplete_replacement(harness):
+    h = harness
+    h.probabilities.append({'complete': .99})
+    h.agent.client.chat.completions.create.side_effect = [
+        _mock_response(tool_calls=[declaration(0, mode='create', transition='act', proposal=PROPOSAL), call('terminal', {'command': 'ok'}, 'c1')]),
+        _mock_response(tool_calls=[declaration(1, transition='finish')]),
+        _mock_response(content='Turn 1 done.')]
+    with patch('tools.calls.handle_function_call', return_value='ok'):
+        r1 = h.agent.run_conversation('Start work.')
+    assert not r1['failed']
+    h.probabilities.append({'complete': .99})
+    h.agent.client.chat.completions.create.side_effect = [
+        _mock_response(tool_calls=[declaration(1, mode='update', transition='finish',
+            proposal={'update_type': 'replacement', 'fields': {'constraints': 'stay read-only'}})]),
+        _mock_response(tool_calls=[declaration(1, mode='update', transition='finish',
+            proposal={'update_type': 'refinement', 'fields': {'constraints': 'stay read-only'}})]),
+        _mock_response(content='Turn 2 done.')]
+    r2 = h.agent.run_conversation('Keep it read-only.', conversation_history=r1['messages'])
+    assert not r2['failed']
+    assert h.agent._intent_protocol_repairs == 1
+    tool_errors = [m['content'] for m in r2['messages'] if m.get('role') == 'tool' and 'refinement' in (m.get('content') or '')]
+    assert tool_errors

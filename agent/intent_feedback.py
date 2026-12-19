@@ -70,7 +70,10 @@ def packet(state, messages):
     protocol = state.get('protocol') or {}
     if protocol.get('status') == 'repair_required':
         lines.append('Protocol error: ' + protocol['reason'])
-        lines.append('Retry rejected actions with transition=act before declaring finish; none of that batch ran.')
+        if protocol.get('hint'):
+            lines.append('Repair: ' + protocol['hint'])
+        if protocol.get('had_calls', True):
+            lines.append('Retry rejected actions with transition=act before declaring finish; none of that batch ran.')
     return '\n'.join(lines)
 
 
