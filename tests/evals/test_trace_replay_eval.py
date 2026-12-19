@@ -548,3 +548,100 @@ def test_ci_is_null_when_denominator_empty():
     assert m['premature_stop']['recall_ci'] is None
     assert m['false_nag_rate_ci'] is None
     assert tre.bootstrap_ci([]) == (None, None)
+
+
+# -- resolved-model provenance --------------------------------------------------
+
+def _prov_result(response):
+    return {'record': {}, 'response': response, 'decision': 'DONE', 'cache_hit': False}
+
+
+def test_resolved_models_counts_response_and_stage1_snapshots():
+    results = [
+        _prov_result({'model': 'jev-1.16.0', 'answers': {}}),
+        _prov_result({'model': 'jev-1.16.0'}),
+        _prov_result({'model': 'inkling-2-small', 'stage1_jev': {'model': 'jev-1.16.0'}}),
+        _prov_result({'model': 'inkling-2-small', 'stage1_jev': {'model': 'other-jev'}}),
+    ]
+    prov = tre.resolved_model_provenance(results)
+    assert prov['response_model_counts'] == {'jev-1.16.0': 2, 'inkling-2-small': 2}
+    assert prov['stage1_jev_model_counts'] == {'jev-1.16.0': 1, 'other-jev': 1}
+    assert prov['mixed_stage1_models'] is True
+
+
+def test_mixed_stage1_models_false_when_stage2_overrides_response_model():
+    # cascade: Stage-2 auditor overwrote response.model, Stage-1 snapshot is uniform
+    results = [
+        _prov_result({'model': 'thinkingmachines/inkling-2-small',
+                      'stage1_jev': {'model': 'jev-1.16.0', 'answers': {}}}),
+        _prov_result({'model': 'jev-1.16.0', 'stage1_jev': {'model': 'jev-1.16.0', 'answers': {}}}),
+    ]
+    prov = tre.resolved_model_provenance(results)
+    assert prov['mixed_stage1_models'] is False
+    assert prov['response_model_counts'] == {'thinkingmachines/inkling-2-small': 1, 'jev-1.16.0': 1}
+    assert prov['stage1_jev_model_counts'] == {'jev-1.16.0': 2}
+
+
+def test_mixed_stage1_models_true_for_single_stage_providers():
+    results = [_prov_result({'model': 'jev-1.14.0'}), _prov_result({'model': 'jev-1.16.0'})]
+    prov = tre.resolved_model_provenance(results)
+    assert prov['mixed_stage1_models'] is True
+    assert prov['stage1_jev_model_counts'] == {}
+
+
+def test_mixed_stage1_models_true_on_two_stage1_snapshots():
+    results = [
+        _prov_result({'model': 'auditor', 'stage1_jev': {'model': 'jev-1.14.0'}}),
+        _prov_result({'model': 'auditor', 'stage1_jev': {'model': 'jev-1.16.0'}}),
+    ]
+    prov = tre.resolved_model_provenance(results)
+    assert prov['mixed_stage1_models'] is True
+
+
+def test_unresolved_models_are_not_counted_as_resolved():
+    results = [
+        _prov_result({'model': None, 'status': 'unavailable'}),
+        _prov_result({'model': 'jev-1.16.0', 'stage1_jev': {'model': None}}),
+    ]
+    prov = tre.resolved_model_provenance(results)
+    assert prov['response_model_counts'] == {'jev-1.16.0': 1}
+    assert prov['stage1_jev_model_counts'] == {}
+    assert prov['mixed_stage1_models'] is False
+
+
+def test_empty_replay_has_no_models_and_no_warning():
+    prov = tre.resolved_model_provenance([])
+    assert prov == {'response_model_counts': {}, 'stage1_jev_model_counts': {},
+                    'mixed_stage1_models': False}
+
+
+def test_resolved_models_in_cli_report_with_existing_keys_unchanged(fixture_records, tmp_path, monkeypatch):
+    def fake_assess(state, settings):
+        return response(DONE)
+    monkeypatch.setattr(tre, 'assess', fake_assess)
+    src = _write_input(tmp_path / 'in.jsonl', fixture_records)
+    report_path = tmp_path / 'report.json'
+    argv = ['--input', str(src), '--report', str(report_path)]
+    assert tre.main(argv) == 0
+    report = json.loads(report_path.read_text(encoding='utf-8'))
+    assert report['resolved_models'] == {'response_model_counts': {'fake': 6},
+                                         'stage1_jev_model_counts': {},
+                                         'mixed_stage1_models': False}
+    expected_keys = {'settings', 'rubric_version', 'sources', 'gap_alignment', 'resolved_models'}
+    assert set(report) == expected_keys
+    assert report['rubric_version'] == tre.RUBRIC_VERSION
+    assert set(report['sources']) == {'proxy', 'human'}
+
+
+def test_resolved_models_counts_cache_hits_too(fixture_records, tmp_path, monkeypatch):
+    def fake_assess(state, settings):
+        return {'model': 'fresh-model', 'answers': answers(inc=0.1, comp=0.9), 'status': 'available'}
+    monkeypatch.setattr(tre, 'assess', fake_assess)
+    src = _write_input(tmp_path / 'in.jsonl', fixture_records[:2])
+    cache = tmp_path / 'cache.jsonl'
+    argv = ['--input', str(src), '--cache', str(cache), '--report', str(tmp_path / 'r1.json')]
+    assert tre.main(argv) == 0
+    argv[-1] = str(tmp_path / 'r2.json')
+    assert tre.main(argv) == 0
+    report = json.loads((tmp_path / 'r2.json').read_text(encoding='utf-8'))
+    assert report['resolved_models']['response_model_counts'] == {'fresh-model': 2}

@@ -165,6 +165,52 @@ def replay(records: list[dict[str, Any]], judge: Callable[[dict[str, Any], dict[
     return out
 
 
+def _snapshot_counts(results: list[dict[str, Any]], field: str) -> dict[str, int]:
+    """Count observed ``field`` snapshots (dotted path into each replayed response)."""
+    counts: dict[str, int] = {}
+    for r in results:
+        node: Any = r.get('response') if isinstance(r, dict) else None
+        for part in field.split('.'):
+            if not isinstance(node, dict):
+                node = None
+                break
+            node = node.get(part)
+        if node is None or isinstance(node, bool):
+            continue
+        key = node if isinstance(node, str) else str(node)
+        counts[key] = counts.get(key, 0) + 1
+    return counts
+
+
+def resolved_model_provenance(results: list[dict[str, Any]]) -> dict[str, Any]:
+    """Resolved-model provenance over replayed results.
+
+    Counts the actual ``response.model`` and ``stage1_jev.model`` snapshots observed
+    across replayed results (cache hits included), and warns when more than one
+    resolved Stage-1 model appears: the Stage-1 model is ``stage1_jev.model`` when
+    the response carries a Stage-1 snapshot, otherwise ``response.model``.
+    """
+    response_counts = _snapshot_counts(results, 'model')
+    stage1_counts = _snapshot_counts(results, 'stage1_jev.model')
+    resolved: list[str] = []
+    for r in results:
+        resp = r.get('response') if isinstance(r, dict) else None
+        resp = resp if isinstance(resp, dict) else {}
+        stage1 = resp.get('stage1_jev')
+        stage1_model = stage1.get('model') if isinstance(stage1, dict) else None
+        if stage1_model is None and isinstance(stage1, dict) and 'model' in stage1:
+            continue  # Stage-1 snapshot present but unresolved: never fall back to Stage-2
+        model = stage1_model if stage1_model is not None else resp.get('model')
+        if model is None or isinstance(model, bool):
+            continue
+        resolved.append(model if isinstance(model, str) else str(model))
+    return {
+        'response_model_counts': response_counts,
+        'stage1_jev_model_counts': stage1_counts,
+        'mixed_stage1_models': len(set(resolved)) > 1,
+    }
+
+
 def _ratio(num: int, den: int) -> float | None:
     return round(num / den, 4) if den else None
 
@@ -425,7 +471,8 @@ def main(argv: list[str] | None = None) -> int:
                   'sources': {src: score(results, src, args.usd_per_mtok, ci=args.ci,
                                          ci_seed=args.ci_seed)
                               for src in sources},
-                  'gap_alignment': {src: gap_report(results, src) for src in sources}}
+                  'gap_alignment': {src: gap_report(results, src) for src in sources},
+                  'resolved_models': resolved_model_provenance(results)}
         if args.pareto:
             thresholds = [0.3, 0.5, 0.6, 0.65, 0.7]
             report['pareto_sweep'] = {
