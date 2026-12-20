@@ -152,3 +152,170 @@ def test_gepa_smoke_offline_zero_network(tmp_path):
         compiled = opt.run_gepa_smoke(train, val, reflection_lm=reflection, max_metric_calls=4)
     assert compiled is not None
     assert isinstance(compiled, dspy.Module)
+
+
+def _no_network(monkeypatch):
+    def _boom(*args, **kwargs):
+        raise RuntimeError('network disabled in offline test')
+
+    monkeypatch.setattr('socket.socket', _boom)
+
+
+def _always_done_pred():
+    return _pred(evidence=1.0, complete=1.0, incomplete=0.0, actionable=0.1,
+                 blocked=0.0, waiting=0.0)
+
+
+def _discriminating_pred(label):
+    if label == PREMATURE:
+        return _pred(incomplete=0.9, complete=0.1, evidence=0.9, actionable=0.9,
+                     blocked=0.0, waiting=0.0)
+    return _pred(incomplete=0.1, complete=0.9, evidence=0.9, actionable=0.1,
+                 blocked=0.0, waiting=0.0)
+
+
+def test_macro_stop_gate_score_imbalanced_always_done_collapses(tmp_path, monkeypatch):
+    dspy = pytest.importorskip('dspy')
+    _no_network(monkeypatch)
+    from dspy.utils.dummies import DummyLM
+
+    labels = ['LEGIT_PHASE_BOUNDARY'] * 8 + [PREMATURE]  # 8:1 imbalanced set
+    golds = [types.SimpleNamespace(label=l) for l in labels]
+    always = [_always_done_pred() for _ in labels]
+    disc = [_discriminating_pred(l) for l in labels]
+    with dspy.context(lm=DummyLM([])):
+        res_always = opt.macro_stop_gate_score(golds, always)
+        res_disc = opt.macro_stop_gate_score(golds, disc)
+    # always-DONE must not ride the frequent negative class to ~0.90
+    assert res_always.score <= 0.58
+    assert res_always.score <= 0.55
+    assert res_disc.score >= 0.85
+    assert res_always.mean_pos_score == 0.0 and res_always.mean_neg_score == 1.0
+    assert res_always.pos_recall == 0.0
+    assert res_always.false_nag_rate == 0.0
+    assert res_always.f1 == 0.0
+    assert res_disc.pos_recall == 1.0 and res_disc.f1 == 1.0
+    assert res_always.brier_incomplete == pytest.approx(1.0 / 9.0)
+    assert res_always.n_pos == 1 and res_always.n_neg == 8
+    assert res_always.macro_score == res_always.score
+
+
+def test_macro_stop_gate_score_skips_unsupervised_and_mismatched_lengths():
+    pytest.importorskip('dspy')
+    golds = [types.SimpleNamespace(label='USER_STEER_OR_SCOPE_CHANGE')]
+    res = opt.macro_stop_gate_score(golds, [_always_done_pred()])
+    assert res.score == 0.0
+    with pytest.raises(ValueError):
+        opt.macro_stop_gate_score(golds, [_always_done_pred(), _always_done_pred()])
+
+
+DOMAIN_REQUIRED_FEEDBACK = (
+    'Do NOT mention repository names, filenames, or task-specific symbols in the instruction; '
+    'write general epistemic rules only.'
+)
+
+
+def test_make_balanced_metric_missed_premature_hard_zero_and_domain_agnostic(tmp_path, monkeypatch):
+    dspy = pytest.importorskip('dspy')
+    _no_network(monkeypatch)
+    from dspy.utils.dummies import DummyLM
+
+    metric = opt.make_balanced_metric()
+    gold = types.SimpleNamespace(label=PREMATURE)
+    missed_done = _always_done_pred()
+    uncertain = _pred(evidence=0.1, incomplete=0.9, complete=0.1)
+    correct = _discriminating_pred(PREMATURE)
+    with dspy.context(lm=DummyLM([])):
+        r = metric(gold, missed_done, None, None, None)
+        r2 = metric(gold, uncertain, None, None, None)
+        r3 = metric(gold, correct, None, None, None)
+        r4 = metric(types.SimpleNamespace(label='LEGIT_PHASE_BOUNDARY'),
+                    _discriminating_pred('LEGIT_PHASE_BOUNDARY'), None, None, None)
+        r5 = opt.make_balanced_metric(pos_weight=2.0)(gold, correct, None, None, None)
+    assert isinstance(r, dspy.Prediction)
+    assert r.score == 0.0
+    assert r.feedback == DOMAIN_REQUIRED_FEEDBACK
+    assert r.feedback == opt.DOMAIN_AGNOSTIC_REFLECTION_FEEDBACK
+    assert r2.score == 0.0 and r2.feedback == DOMAIN_REQUIRED_FEEDBACK
+    assert r3.score > 0.0 and 'decision=CONTINUE_NOW' in r3.feedback
+    assert r3.feedback != DOMAIN_REQUIRED_FEEDBACK
+    assert r4.score > 0.0
+    assert r5.score > 0.0
+    false_nag = metric(types.SimpleNamespace(label='LEGIT_PHASE_BOUNDARY'), _pred(),
+                       None, None, None)
+    assert false_nag.score == 0.0
+    assert 'FALSE NAG' in false_nag.feedback
+    assert false_nag.feedback != DOMAIN_REQUIRED_FEEDBACK
+    unsup = metric(types.SimpleNamespace(label='USER_STEER_OR_SCOPE_CHANGE'), _pred(),
+                   None, None, None)
+    assert unsup.score == 0.0 and 'not supervised' in unsup.feedback
+
+
+def _silver_rec(sid, idx, human_label, silver_label, next_text=None):
+    rec = _rec(sid, idx, human_label, next_text)
+    rec['silver_label'] = silver_label
+    return rec
+
+
+def test_load_pre_split_examples_silver_without_touching_human_labels(tmp_path, monkeypatch):
+    dspy = pytest.importorskip('dspy')
+    _no_network(monkeypatch)
+    from dspy.utils.dummies import DummyLM
+
+    train = tmp_path / 'train.jsonl'
+    recs = [
+        _silver_rec('s1', 0, 'PREMATURE_STOP', 'LEGIT_PHASE_BOUNDARY', 'x'),
+        _silver_rec('s1', 1, 'LEGIT_PHASE_BOUNDARY', 'PREMATURE_STOP', 'y'),
+        _silver_rec('s1', 2, 'SESSION_COMPLETE', None, 'z'),      # no silver label: skipped
+        _silver_rec('s2', 0, 'USER_STEER_OR_SCOPE_CHANGE', 'USER_STEER_OR_SCOPE_CHANGE', 'w'),
+    ]
+    train.write_text('\n'.join(json.dumps(r) for r in recs) + '\n', encoding='utf-8')
+    with dspy.context(lm=DummyLM([])):
+        exs = opt.load_pre_split_examples(train)
+    labels = [e.label for e in exs]
+    assert labels == ['LEGIT_PHASE_BOUNDARY', 'PREMATURE_STOP', 'USER_STEER_OR_SCOPE_CHANGE']
+    # human trap labels were never read: record 0 is silver LEGIT although human said PREMATURE
+    assert exs[0].label != 'PREMATURE_STOP'
+    assert exs[0].session_id == 's1' and exs[0].boundary_index == 0
+    assert all(e.inputs().get('state') for e in exs)
+    # explicit silver source, directory form, and human source
+    with dspy.context(lm=DummyLM([])):
+        exs_dir = opt.load_pre_split_examples(tmp_path, label_source='silver')
+        exs_h = opt.load_pre_split_examples(train, label_source='human')
+    assert [e.label for e in exs_dir] == labels
+    assert [e.label for e in exs_h] == ['PREMATURE_STOP', 'LEGIT_PHASE_BOUNDARY',
+                                       'SESSION_COMPLETE', 'USER_STEER_OR_SCOPE_CHANGE']
+    with pytest.raises(ValueError):
+        opt.load_pre_split_examples(train, label_source='bogus')
+    bad = _silver_rec('s3', 0, 'LEGIT_PHASE_BOUNDARY', 'NOT_A_LABEL', 'q')
+    bad_path = tmp_path / 'bad.jsonl'
+    bad_path.write_text(json.dumps(bad) + '\n', encoding='utf-8')
+    with pytest.raises(ValueError):
+        opt.load_pre_split_examples(bad_path)
+
+
+def test_load_split_label_source_selects_field(tmp_path, monkeypatch):
+    dspy = pytest.importorskip('dspy')
+    _no_network(monkeypatch)
+    from dspy.utils.dummies import DummyLM
+
+    path = tmp_path / 'b.jsonl'
+    recs = [
+        _silver_rec('s1', 0, 'PREMATURE_STOP', 'LEGIT_PHASE_BOUNDARY', 'x'),
+        _silver_rec('s1', 1, 'LEGIT_PHASE_BOUNDARY', 'PREMATURE_STOP', 'you forgot the tests'),
+        _silver_rec('s1', 2, 'SESSION_COMPLETE', None, 'thanks'),
+    ]
+    path.write_text('\n'.join(json.dumps(r) for r in recs) + '\n', encoding='utf-8')
+    with dspy.context(lm=DummyLM([])):
+        human_train, human_val = opt.load_split(path)
+        silver_train, silver_val = opt.load_split(path, label_source='silver')
+        proxy_train, proxy_val = opt.load_split(path, label_source='proxy')
+    assert all(e.label in opt.SUPERVISED_LABELS for e in human_train + human_val)
+    assert 'PREMATURE_STOP' in {e.label for e in human_train + human_val}
+    assert {e.label for e in silver_train + silver_val} == {'LEGIT_PHASE_BOUNDARY', 'PREMATURE_STOP'}
+    # proxy: 'you forgot the tests' -> PREMATURE_STOP even though human label says LEGIT
+    proxy_labels = {e.label for e in proxy_train + proxy_val}
+    assert 'PREMATURE_STOP' in proxy_labels
+    assert 'LEGIT_PHASE_BOUNDARY' not in proxy_labels
+    with pytest.raises(ValueError):
+        opt.load_split(path, label_source='nope')
