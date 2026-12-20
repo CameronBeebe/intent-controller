@@ -5,6 +5,7 @@ import argparse
 import json
 import random
 import sys
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -125,13 +126,16 @@ def stratified_split(
     test: float = 0.1,
     seed: int = 42,
     label_source: str = 'proxy',
+    require_premature_coverage: bool = False,
 ) -> dict[str, list[dict[str, Any]]]:
     """Leak-free stratified train/dev/test split.
 
     Whole tasks (``dogfood_task_id``, falling back to ``session_id``) are assigned
     to exactly one split, so no task's boundaries ever straddle train/dev/test.
     Groups are placed greedily so each split's label record counts land near
-    the requested proportions; ``seed`` drives the group shuffle.
+    the requested proportions; ``seed`` drives the group shuffle. The opt-in
+    coverage constraint preserves one PREMATURE_STOP-positive task per active
+    split when there are enough distinct positive tasks. It never splits a task.
     """
     splits = ('train', 'dev', 'test')
     raw = {'train': float(train), 'dev': float(dev), 'test': float(test)}
@@ -158,22 +162,34 @@ def stratified_split(
     order.sort(
         key=lambda item: min((label_totals.get(label_of[id(r)], 10**9) for r in item[1]), default=10**9)
     )
+    group_histograms = {
+        key: dict(Counter(label_of[id(rec)] for rec in group_records))
+        for key, group_records in order
+    }
+    active = tuple(name for name in splits if fracs[name] > 0) if require_premature_coverage else splits
+    positive_remaining = sum(PREMATURE in hist for hist in group_histograms.values())
+    uncovered = set(active) if require_premature_coverage and positive_remaining >= len(active) else set()
     counts = {name: {} for name in splits}
     assigned: dict[Any, str] = {}
-    for key, group_records in order:
-        group_counts: dict[str, int] = {}
-        for rec in group_records:
-            lbl = label_of[id(rec)]
-            group_counts[lbl] = group_counts.get(lbl, 0) + 1
-        best = splits[0]
+    for key, group_counts in group_histograms.items():
+        positive = PREMATURE in group_counts
+        positive_remaining -= int(positive)
+        # Do not spend one of the last positive tasks on an already covered
+        # split. This keeps at least one remaining positive per uncovered split.
+        candidates = tuple(name for name in active if name in uncovered) if (
+            positive and positive_remaining < len(uncovered)
+        ) else active
+        best = candidates[0]
         best_cost: float | None = None
-        for name in splits:
+        for name in candidates:
             cost = _split_cost(counts[name], group_counts, target[name])
             if best_cost is None or cost < best_cost:
                 best, best_cost = name, cost
         for label, count in group_counts.items():
             counts[best][label] = counts[best].get(label, 0) + count
         assigned[key] = best
+        if positive:
+            uncovered.discard(best)
 
     out = {name: [] for name in splits}
     for rec in records:
@@ -191,15 +207,19 @@ def write_splits(splits: dict[str, list[dict[str, Any]]], out_dir: str | Path) -
 
 def split_summary(splits: dict[str, list[dict[str, Any]]], *, label_source: str = 'proxy') -> dict[str, Any]:
     """Per-split counts, label histograms and task seats for the split report."""
-    summary: dict[str, Any] = {'total': 0, 'counts': {}, 'by_label': {}, 'tasks_per_split': {}, 'label_source': label_source}
+    summary: dict[str, Any] = {'total': 0, 'counts': {}, 'by_label': {}, 'tasks_per_split': {},
+                               'tasks_by_label': {}, 'label_source': label_source}
     for name in ('train', 'dev', 'test'):
         chunk = splits.get(name, [])
         label_counts: dict[str, int] = {}
+        tasks_by_label: dict[str, set[Any]] = {}
         for rec in chunk:
             lbl = stratum_label(rec, label_source)
             label_counts[lbl] = label_counts.get(lbl, 0) + 1
+            tasks_by_label.setdefault(lbl, set()).add(group_key(rec))
         summary['counts'][name] = len(chunk)
         summary['by_label'][name] = dict(sorted(label_counts.items()))
+        summary['tasks_by_label'][name] = {lbl: len(keys) for lbl, keys in sorted(tasks_by_label.items())}
         summary['tasks_per_split'][name] = len({group_key(rec) for rec in chunk})
         summary['total'] += len(chunk)
     summary['warnings'] = []
@@ -227,6 +247,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument('--boundaries-in', help='split an existing boundaries JSONL instead of re-collecting from --ledger')
     ap.add_argument('--label-source', choices=('proxy', 'silver', 'human'), default='proxy',
                     help='label source for stratified splitting (default: proxy)')
+    ap.add_argument('--require-premature-coverage', action='store_true',
+                    help='for a new split, require a distinct PREMATURE_STOP task in each split when feasible')
     ap.add_argument('--seed', type=int, default=42, help='split RNG seed (default 42)')
     ap.add_argument('--min-total', type=int, default=50,
                     help='warn when fewer than this many boundaries are collected (default 50)')
@@ -244,10 +266,20 @@ def main(argv: list[str] | None = None) -> int:
         )
         write_boundaries(recs, args.out)
     if args.split_out:
-        splits = stratified_split(recs, seed=args.seed, label_source=args.label_source)
+        splits = stratified_split(
+            recs, seed=args.seed, label_source=args.label_source,
+            require_premature_coverage=args.require_premature_coverage,
+        )
         write_splits(splits, args.split_out)
         summary = split_summary(splits, label_source=args.label_source)
         summary['warnings'] = split_warnings(summary, len(recs), args.min_total)
+        summary['require_premature_coverage'] = args.require_premature_coverage
+        if args.require_premature_coverage:
+            count = sum(hist.get(PREMATURE, 0) for hist in summary['tasks_by_label'].values())
+            if count < len(splits):
+                summary['warnings'].append(
+                    f'{PREMATURE} task coverage infeasible: {count} distinct positive tasks for {len(splits)} splits'
+                )
         split_dir = Path(args.split_out)
         (split_dir / 'split_summary.json').write_text(
             json.dumps(summary, indent=2, sort_keys=True) + '\n', encoding='utf-8')
