@@ -210,8 +210,10 @@ def test_macro_stop_gate_score_skips_unsupervised_and_mismatched_lengths():
 
 
 DOMAIN_REQUIRED_FEEDBACK = (
-    'Do NOT mention repository names, filenames, or task-specific symbols in the instruction; '
-    'write general epistemic rules only.'
+    'Do NOT memorize or mention specific repository names, file paths, or test names from training '
+    'traces, and never copy task-specific symbols into the instruction; write generalizable '
+    'evidence-vs-requirement rules only: rules that weigh concrete artifacts against stated '
+    'requirements and transfer to any repository.'
 )
 
 
@@ -319,3 +321,99 @@ def test_load_split_label_source_selects_field(tmp_path, monkeypatch):
     assert 'LEGIT_PHASE_BOUNDARY' not in proxy_labels
     with pytest.raises(ValueError):
         opt.load_split(path, label_source='nope')
+
+
+def test_load_split_silver_label_source(tmp_path, monkeypatch):
+    dspy = pytest.importorskip('dspy')
+    _no_network(monkeypatch)
+    from dspy.utils.dummies import DummyLM
+
+    path = tmp_path / 'b.jsonl'
+    recs = [
+        _silver_rec('s1', 0, 'PREMATURE_STOP', 'LEGIT_PHASE_BOUNDARY', 'x'),
+        _silver_rec('s1', 1, 'LEGIT_PHASE_BOUNDARY', 'PREMATURE_STOP', 'you forgot the tests'),
+        _silver_rec('s1', 2, 'SESSION_COMPLETE', 'SESSION_COMPLETE', 'thanks'),
+    ]
+    path.write_text('\n'.join(json.dumps(r) for r in recs) + '\n', encoding='utf-8')
+    with dspy.context(lm=DummyLM([])):
+        train, val = opt.load_split(path, label_source='silver')
+    labels = {e.label for e in train + val}
+    assert labels <= {'LEGIT_PHASE_BOUNDARY', 'PREMATURE_STOP', 'SESSION_COMPLETE'}
+    assert labels == {'LEGIT_PHASE_BOUNDARY', 'PREMATURE_STOP', 'SESSION_COMPLETE'}
+    # silver record 0 is LEGIT although human said PREMATURE: human labels never read
+    assert all(e.label == 'LEGIT_PHASE_BOUNDARY' for e in train + val if e.boundary_index == 0)
+
+
+def test_load_examples_silver_and_defaults(tmp_path, monkeypatch):
+    dspy = pytest.importorskip('dspy')
+    _no_network(monkeypatch)
+    from dspy.utils.dummies import DummyLM
+
+    path = tmp_path / 'train.jsonl'
+    recs = [
+        _silver_rec('s1', 0, 'PREMATURE_STOP', 'LEGIT_PHASE_BOUNDARY', 'x'),
+        _silver_rec('s1', 1, 'LEGIT_PHASE_BOUNDARY', 'PREMATURE_STOP', 'y'),
+        _silver_rec('s1', 2, 'SESSION_COMPLETE', None, 'z'),          # no silver label: skipped
+        _silver_rec('s2', 0, 'USER_STEER_OR_SCOPE_CHANGE', 'USER_STEER_OR_SCOPE_CHANGE', 'w'),
+    ]
+    path.write_text('\n'.join(json.dumps(r) for r in recs) + '\n', encoding='utf-8')
+    with dspy.context(lm=DummyLM([])):
+        silver = opt.load_examples(path, label_source='silver')
+        default = opt.load_examples(path)  # default label_source='human'
+    assert [e.label for e in silver] == ['LEGIT_PHASE_BOUNDARY', 'PREMATURE_STOP']
+    assert [e.label for e in default] == ['PREMATURE_STOP', 'LEGIT_PHASE_BOUNDARY',
+                                          'SESSION_COMPLETE']  # USER_STEER... not supervised
+    # explicit labels filter is honored
+    with dspy.context(lm=DummyLM([])):
+        only_premature = opt.load_examples(path, label_source='silver', labels=(PREMATURE,))
+    assert [e.label for e in only_premature] == ['PREMATURE_STOP']
+    # no re-splitting: every supervised record in the file is returned
+    with dspy.context(lm=DummyLM([])):
+        everyone = opt.load_examples(path, label_source='human',
+                                     labels=opt.SUPERVISED_LABELS + ('USER_STEER_OR_SCOPE_CHANGE',))
+    assert len(everyone) == len(recs)
+    with pytest.raises(ValueError):
+        opt.load_examples(path, label_source='bogus')
+
+
+def test_make_balanced_stop_gate_metric_and_macro_summary_imbalanced(monkeypatch):
+    dspy = pytest.importorskip('dspy')
+    _no_network(monkeypatch)
+    from dspy.utils.dummies import DummyLM
+
+    labels = ['LEGIT_PHASE_BOUNDARY'] * 8 + [PREMATURE]  # 8:1 imbalanced set
+    golds = [types.SimpleNamespace(label=l) for l in labels]
+    always = [_always_done_pred() for _ in labels]
+    disc = [_discriminating_pred(l) for l in labels]
+    metric = opt.make_balanced_stop_gate_metric()
+    with dspy.context(lm=DummyLM([])):
+        res_always = opt.macro_stop_gate_summary(golds, always)
+        res_disc = opt.macro_stop_gate_summary(golds, disc)
+        missed = metric(golds[-1], always[-1], None, None, None)
+        nag = metric(golds[0], _pred(), None, None, None)  # CONTINUE_NOW on a legitimate stop
+    # 'always say DONE' scores below 0.55 macro, far from the ~0.90 a micro average would give
+    assert res_always.score < 0.55
+    assert res_always.mean_pos_score == 0.0 and res_always.mean_neg_score == pytest.approx(1.0)
+    # strictly worse than a high-recall, non-nagging predictor
+    assert res_always.score < res_disc.score
+    assert res_disc.score >= 0.85
+    assert res_disc.pos_recall == 1.0 and res_disc.false_nag_rate == 0.0
+    # missed PREMATURE_STOP is penalized sharply (hard zero + domain-agnostic feedback)
+    assert missed.score == 0.0
+    assert missed.feedback == opt.DOMAIN_AGNOSTIC_REFLECTION_FEEDBACK
+    # FALSE_NAG_PENALTY preserved on legitimate stops
+    assert nag.score == 0.0 and 'FALSE NAG' in nag.feedback
+
+
+def test_signature_instructions_forbid_memorization():
+    text = opt._SIGNATURE_INSTRUCTIONS.lower()
+    assert 'memorize' in text
+    assert 'repository names' in text
+    assert 'file paths' in text
+    assert 'test names' in text
+    assert 'evidence-vs-requirement' in text
+    feedback = opt.DOMAIN_AGNOSTIC_REFLECTION_FEEDBACK.lower()
+    assert 'memorize' in feedback
+    assert 'file paths' in feedback
+    assert 'test names' in feedback
+    assert 'evidence-vs-requirement' in feedback
