@@ -309,3 +309,67 @@ def test_split_warnings_flags_empty_premature_splits():
                                              'test': {'PREMATURE_STOP': 1}}},
                                total=60, min_total=50)
     assert clean == []
+
+
+def _rare_proxy_fixture(rare_tasks=3, rows_per_rare=1):
+    return [
+        _boundary(f't{i}', f's{i}', j, 'you forgot to run tests' if i < rare_tasks else 'thanks')
+        for i in range(60)
+        for j in range(rows_per_rare if i < rare_tasks else 1)
+    ]
+
+
+def test_premature_coverage_reserves_independent_tasks_without_changing_legacy():
+    recs = _rare_proxy_fixture()
+    for seed in range(32):
+        legacy = cdb.split_summary(cdb.stratified_split(recs, seed=seed))
+        assert [x.get(cdb.PREMATURE, 0) for x in legacy['by_label'].values()] == [2, 1, 0]
+        covered = cdb.stratified_split(recs, seed=seed, require_premature_coverage=True)
+        summary = cdb.split_summary(covered)
+        assert [x.get(cdb.PREMATURE, 0) for x in summary['tasks_by_label'].values()] == [1, 1, 1]
+        assert sum(summary['tasks_per_split'].values()) == 60
+        assert summary['total'] == len(recs)
+
+
+def test_premature_coverage_ignores_zero_fraction_partitions():
+    recs = _rare_proxy_fixture(rare_tasks=2)
+    result = cdb.stratified_split(recs, train=.8, dev=0, test=.2, require_premature_coverage=True)
+    summary = cdb.split_summary(result)
+    assert not result['dev']
+    assert [x.get(cdb.PREMATURE, 0) for x in summary['tasks_by_label'].values()] == [1, 0, 1]
+
+
+def test_cli_premature_coverage_reports_infeasible_after_counting_tasks(tmp_path):
+    recs = _rare_proxy_fixture(rare_tasks=2, rows_per_rare=4)
+    incoming = tmp_path / 'boundaries.jsonl'
+    cdb.write_boundaries(recs, incoming)
+    out = tmp_path / 'splits'
+    assert cdb.main([
+        '--boundaries-in', str(incoming), '--split-out', str(out), '--strict', '--require-premature-coverage',
+    ]) == 2
+    summary = json.loads((out / 'split_summary.json').read_text())
+    assert summary['require_premature_coverage']
+    assert sum(x.get(cdb.PREMATURE, 0) for x in summary['by_label'].values()) == 8
+    assert sum(x.get(cdb.PREMATURE, 0) for x in summary['tasks_by_label'].values()) == 2
+    assert any('coverage infeasible: 2 distinct positive tasks' in w for w in summary['warnings'])
+
+
+def test_cli_premature_coverage_uses_only_selected_label_source(tmp_path):
+    recs = _rare_proxy_fixture()
+    for i, row in enumerate(recs):
+        row['silver_label'] = cdb.PREMATURE if i in (3, 4, 5) else 'SESSION_COMPLETE'
+    incoming = tmp_path / 'boundaries.jsonl'
+    cdb.write_boundaries(recs, incoming)
+    before = incoming.read_bytes()
+    out = tmp_path / 'new-splits'
+    assert cdb.main([
+        '--boundaries-in', str(incoming), '--split-out', str(out),
+        '--label-source', 'silver', '--strict', '--require-premature-coverage',
+    ]) == 0
+    assert incoming.read_bytes() == before
+    for name in ('train', 'dev', 'test'):
+        rows = [json.loads(line) for line in (out / f'{name}.jsonl').read_text().splitlines()]
+        assert sum(r['silver_label'] == cdb.PREMATURE for r in rows) == 1
+    summary = json.loads((out / 'split_summary.json').read_text())
+    assert summary['label_source'] == 'silver'
+    assert not summary['warnings']
