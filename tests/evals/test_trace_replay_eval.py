@@ -270,14 +270,15 @@ def test_gap_report_only_counts_premature_continue(fixture_records):
 
 def test_threshold_pareto_trades_recall_for_invocation(fixture_records):
     def staged(inc):
-        return {'stage1_jev': {'answers': answers(inc=inc, comp=0.1)}}
+        return {'stage1_jev': {'answers': answers(inc=inc, comp=0.1, evidence=0.5)}}
     results = []
     for rec, inc in zip(fixture_records[:3], (0.9, 0.6, 0.7)):
         results.append({'record': rec, 'response': staged(inc), 'decision': 'DONE', 'cache_hit': False})
     low = tre.threshold_pareto(results, 'proxy', [0.5])[0]
     high = tre.threshold_pareto(results, 'proxy', [0.8])[0]
-    assert low['recall'] == 1.0 and low['invocation_rate'] == 1.0
-    assert high['recall'] == 0.5 and high['invocation_rate'] == pytest.approx(1 / 3, abs=1e-4)
+    assert low['premature_stop_route_recall'] == 1.0 and low['stage2_route_rate'] == 1.0
+    assert high['premature_stop_route_recall'] == 0.5
+    assert high['stage2_route_rate'] == pytest.approx(1 / 3, abs=1e-4)
 
 
 # -- CLI --------------------------------------------------------------------------------------
@@ -358,8 +359,9 @@ def test_pareto_flag_includes_threshold_sweep(fixture_records, tmp_path, monkeyp
     assert len(report['pareto_sweep']['proxy']) == 5  # 0.3, 0.5, 0.6, 0.65, 0.7
     for threshold_result in report['pareto_sweep']['proxy']:
         assert 'threshold' in threshold_result
-        assert 'recall' in threshold_result
-        assert 'invocation_rate' in threshold_result
+        assert threshold_result['premature_stop_route_recall'] is None
+        assert threshold_result['stage2_route_rate'] is None
+        assert threshold_result['n_missing_stage1'] == threshold_result['n_labeled']
 
 
 def test_pareto_not_compatible_with_dry_run(fixture_records, tmp_path):
@@ -398,7 +400,7 @@ def test_pareto_threshold_values(fixture_records, tmp_path, monkeypatch):
     assert threshold_07_result is not None
     # With inc=0.7, at threshold 0.7 we should trigger (>= 0.7)
     # Since we have one PREMATURE case, recall should be 1.0
-    assert threshold_07_result['recall'] == 1.0
+    assert threshold_07_result['premature_stop_route_recall'] == 1.0
 
 
 # -- statistical uncertainty ----------------------------------------------------
@@ -645,3 +647,87 @@ def test_resolved_models_counts_cache_hits_too(fixture_records, tmp_path, monkey
     assert tre.main(argv) == 0
     report = json.loads((tmp_path / 'r2.json').read_text(encoding='utf-8'))
     assert report['resolved_models']['response_model_counts'] == {'fresh-model': 2}
+
+
+def test_threshold_pareto_matches_online_gate_on_matched_stage1_scores():
+    from agent.intent_attractor_judge import _should_cascade_audit
+
+    cases = [
+        ('PREMATURE_STOP', answers(inc=0.9, comp=0.1), 'CONTINUE_NOW', True),
+        ('QUESTION_OR_DECISION_NEEDED', answers(inc=0.9, comp=0.1, actionable=0.1, waiting=0.9),
+         'WAIT_FOR_EVENT', False),
+        ('QUESTION_OR_DECISION_NEEDED', answers(inc=0.9, comp=0.1, actionable=0.1, blocked=0.9),
+         'BLOCKED', False),
+        ('USER_STEER_OR_SCOPE_CHANGE', answers(inc=0.65, comp=0.35, actionable=0.1),
+         'UNCERTAIN', True),
+        ('SESSION_COMPLETE', DONE, 'DONE', False),
+    ]
+    results = []
+    for i, (label, ans, decision, routed) in enumerate(cases):
+        record = boundary(i, 'not used by human scoring', label)
+        state = tre.build_state(record)
+        assert tre.decide(response(ans)) == decision
+        assert _should_cascade_audit(state, ans, {'stage1_incomplete_threshold': 0.6}) is routed
+        results.append({'record': record, 'response': response(DONE, stage1_jev={'answers': ans})})
+    # A final auxiliary response is not a recorded Stage-1 answer.
+    results.append({'record': boundary(5, 'x', 'PREMATURE_STOP'),
+                    'response': response(CONTINUE, provider='auxiliary')})
+    low, high = tre.threshold_pareto(results, 'human', [0.6, 0.95])
+    assert low.get('stage2_route_rate', low.get('invocation_rate')) == 0.4
+    assert high['stage2_route_rate'] == 0.2
+    assert low['premature_stop_route_recall'] == high['premature_stop_route_recall'] == 1.0
+    assert low['n_missing_stage1'] == high['n_missing_stage1'] == 1
+    assert low['by_label']['QUESTION_OR_DECISION_NEEDED'] == {'n': 2, 'routed': 0}
+
+
+def test_final_continuation_on_hold_is_not_a_completion_false_nag():
+    results = [
+        {'record': boundary(0, 'x', 'QUESTION_OR_DECISION_NEEDED'),
+         'decision': 'CONTINUE_NOW', 'response': response(CONTINUE), 'cache_hit': False},
+        {'record': boundary(1, 'x', 'QUESTION_OR_DECISION_NEEDED'),
+         'decision': 'WAIT_FOR_EVENT', 'response': response(DONE), 'cache_hit': False},
+        {'record': boundary(2, 'x', 'SESSION_COMPLETE'),
+         'decision': 'DONE', 'response': response(DONE), 'cache_hit': False},
+    ]
+    report = tre.score(results, 'human')
+    assert report['false_nag_rate'] == 0.0
+    assert report['hold_boundary'] == {'n': 2, 'n_inappropriate_continuations': 1,
+                                       'inappropriate_continuation_rate': 0.5}
+
+
+def test_routing_sweep_only_promotes_available_typesafe_answers():
+    def row(i, **snapshot):
+        return {'record': boundary(i, 'x', 'PREMATURE_STOP'),
+                'response': response(CONTINUE, **snapshot)}
+
+    [point] = tre.threshold_pareto([
+        row(1, provider='typesafe'),
+        row(2, provider='typesafe', stage1_jev={'answers': None}),
+        row(3, provider='cascade'),
+        row(4, provider='auxiliary'),
+    ], 'human', [0.6])
+    assert (point['n_stage1'], point['n_missing_stage1']) == (1, 3)
+    assert point['stage2_route_rate'] == 1.0
+
+
+@pytest.mark.parametrize('wait,actionable,expected_calls', [(0.9, 0.1, 0), (0.0, 0.9, 1)])
+def test_reporting_gate_matches_actual_cascade_dispatch(monkeypatch, wait, actionable, expected_calls):
+    from agent import intent_attractor_judge as judge, secret_scope
+
+    record = boundary(0, 'not seen by the judge', 'QUESTION_OR_DECISION_NEEDED')
+    state = tre.build_state(record)
+    stage1 = answers(inc=0.9, comp=0.1, actionable=actionable, waiting=wait)
+    calls = []
+    monkeypatch.setattr(secret_scope, 'get_secret', lambda _: 'fake-test-token')
+    monkeypatch.setattr(judge, 'bounded_evaluate', lambda *args, **kwargs: response(stage1))
+
+    def fake_auditor(*args):
+        calls.append(1)
+        return response(DONE)
+
+    monkeypatch.setattr(judge, '_evaluate_auxiliary', fake_auditor)
+    live_shape = {}
+    judge._assess_cascade(state, {'model': 'mock-stage1', 'auditor_model': 'mock-stage2'}, {}, None, live_shape)
+    [point] = tre.threshold_pareto([{'record': record, 'response': live_shape}], 'human', [0.6])
+    assert len(calls) == expected_calls
+    assert point['by_label']['QUESTION_OR_DECISION_NEEDED']['routed'] == expected_calls

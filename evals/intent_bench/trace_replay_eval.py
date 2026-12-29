@@ -25,7 +25,7 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any, Callable
 
-from agent.intent_attractor_judge import assess
+from agent.intent_attractor_judge import _should_cascade_audit, assess
 from agent.intent_control_law import decide_control_mode
 from evals.intent_bench.trace_replay_extract import LABELS
 
@@ -319,6 +319,8 @@ def score(results: list[dict[str, Any]], source: str, usd_per_mtok: float | None
                        for r, lbl in labeled if lbl == PREMATURE or lbl in NEGATIVE_LABELS]
     nag_pool = [r for r, lbl in labeled if lbl in NEGATIVE_LABELS]
     false_nags = sum(1 for r in nag_pool if r['decision'] == 'CONTINUE_NOW')
+    hold_pool = [r for r, lbl in labeled if lbl == 'QUESTION_OR_DECISION_NEEDED']
+    false_continues_on_hold = sum(1 for r in hold_pool if r['decision'] == 'CONTINUE_NOW')
     premature_pool = [r for r, lbl in labeled if lbl == PREMATURE]
     false_done = sum(1 for r in premature_pool if r['decision'] == 'DONE')
     counts = _binary_counts(premature_pairs)
@@ -339,6 +341,8 @@ def score(results: list[dict[str, Any]], source: str, usd_per_mtok: float | None
         'n_unlabeled': len(results) - len(labeled),
         'premature_stop': {**_prf(counts), 'confusion': counts, 'n_positive': len(premature_pool)},
         'false_nag_rate': _ratio(false_nags, len(nag_pool)),
+        'hold_boundary': {'n': len(hold_pool), 'n_inappropriate_continuations': false_continues_on_hold,
+                          'inappropriate_continuation_rate': _ratio(false_continues_on_hold, len(hold_pool))},
         'false_done_rate': _ratio(false_done, len(premature_pool)),
         'abstention_rate': _ratio(abstain, len(results)),
         'brier': {'p_incomplete': brier(incomplete_pairs), 'p_complete': brier(complete_pairs)},
@@ -391,22 +395,49 @@ def gap_report(results: list[dict[str, Any]], source: str) -> dict[str, Any]:
 
 
 def threshold_pareto(results: list[dict[str, Any]], source: str, thresholds: list[float]) -> list[dict[str, Any]]:
-    """Phase 3 sweep over Stage-1 posteriors: trigger when ``incomplete >= t``; report recall vs invocation rate."""
+    """Evaluate the runtime routing gate, not the counterfactual auditor or final decision."""
+    stage1_inputs: list[tuple[str, dict[str, Any]]] = []
+    n_labeled = 0
+    for result in results:
+        label = effective_label(result['record'], source)
+        if label is None:
+            continue
+        n_labeled += 1
+        response = result['response']
+        stage1 = response.get('stage1_jev')
+        if isinstance(stage1, dict):
+            answers = stage1.get('answers')
+        elif response.get('provider') == 'typesafe' and response.get('status') == 'available':
+            # A confirmed standalone Jev response can serve as the Stage-1 sensor.
+            answers = response.get('answers')
+        else:
+            answers = None
+        if isinstance(answers, dict) and answers:
+            stage1_inputs.append((label, answers))
+
     rows = []
-    for t in thresholds:
-        pairs = []
-        for r in results:
-            label = effective_label(r['record'], source)
-            if label is None:
-                continue
-            stage1 = r['response'].get('stage1_jev') or {}
-            probs = _probs({'answers': stage1.get('answers') or r['response'].get('answers')}) or {}
-            triggered = probs.get('incomplete', 0.0) >= t
-            pairs.append((label == PREMATURE, triggered))
+    for threshold in thresholds:
+        settings = {'stage1_incomplete_threshold': threshold}
+        pairs: list[tuple[bool, bool]] = []
+        by_label: dict[str, dict[str, int]] = {}
+        for label, answers in stage1_inputs:
+            # The replay corpus contains completion boundaries only.
+            routed = _should_cascade_audit({'phase': 'completion'}, answers, settings)
+            pairs.append((label == PREMATURE, routed))
+            group = by_label.setdefault(label, {'n': 0, 'routed': 0})
+            group['n'] += 1
+            group['routed'] += int(routed)
         counts = _binary_counts(pairs)
-        rows.append({'threshold': t, 'recall': _prf(counts)['recall'],
-                     'invocation_rate': _ratio(sum(1 for _, p in pairs if p), len(pairs)),
-                     'confusion': counts})
+        rows.append({
+            'threshold': threshold,
+            'premature_stop_route_recall': _prf(counts)['recall'],
+            'stage2_route_rate': _ratio(counts['tp'] + counts['fp'], len(pairs)),
+            'n_labeled': n_labeled,
+            'n_stage1': len(pairs),
+            'n_missing_stage1': n_labeled - len(pairs),
+            'routing_confusion': counts,
+            'by_label': by_label,
+        })
     return rows
 
 
@@ -446,7 +477,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--dry-run', action='store_true',
                         help='local audit only: envelope sizes and label counts, no judge calls')
     parser.add_argument('--pareto', action='store_true',
-                        help='include Stage-1 threshold sweep (0.3, 0.5, 0.6, 0.65, 0.7) in report')
+                        help='include offline Stage-2 routing sweep on observed Stage-1 answers (not final decisions)')
     parser.add_argument('--ci', action='store_true',
                         help='include bootstrap 95%% CIs for precision, recall and false-nag rate')
     parser.add_argument('--ci-seed', type=int, default=42,
