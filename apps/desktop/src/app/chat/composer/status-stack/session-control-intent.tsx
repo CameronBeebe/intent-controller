@@ -29,7 +29,7 @@ interface IntentSectionProps {
   intent: SessionControlIntent
   onFeedback: (error: string | null, success: string | null) => void
   pendingAction: SessionControlAction | null
-  sessionId: string
+  sessionId: string | null
 }
 
 function signalTone(score: number | null): { glyph: string; toneClass: string; title: string } {
@@ -219,7 +219,7 @@ export const SessionControlIntentSection = memo(function SessionControlIntentSec
   const [editText, setEditText] = useState('')
   const [editError, setEditError] = useState<string | null>(null)
 
-  const isBusy = Boolean(pendingAction)
+  const isBusy = !sessionId || Boolean(pendingAction)
   const signal = signalTone(intent.visual_confidence)
   const activeSubgoals = intent.subgoals.filter(g => g.status === 'active')
   const pausePending = pendingAction === 'intent.pause' || pendingAction === 'intent.resume'
@@ -228,6 +228,10 @@ export const SessionControlIntentSection = memo(function SessionControlIntentSec
 
   const handleAction = useCallback(
     async (action: SessionControlAction, args?: SessionControlActionArgs): Promise<boolean> => {
+      if (!sessionId) {
+        return false
+      }
+
       onFeedback(null, null)
 
       try {
@@ -247,11 +251,15 @@ export const SessionControlIntentSection = memo(function SessionControlIntentSec
 
   const openEditor = useCallback(
     (field: IntentField) => {
+      if (!sessionId) {
+        return
+      }
+
       setEditField(field)
       setEditText(intent.fields[field] ?? (field === 'outcome' ? intent.outcome : ''))
       setEditError(null)
     },
-    [intent.fields, intent.outcome]
+    [intent.fields, intent.outcome, sessionId]
   )
 
   const submitEdit = useCallback(async () => {
