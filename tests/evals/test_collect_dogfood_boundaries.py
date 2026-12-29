@@ -373,3 +373,51 @@ def test_cli_premature_coverage_uses_only_selected_label_source(tmp_path):
     summary = json.loads((out / 'split_summary.json').read_text())
     assert summary['label_source'] == 'silver'
     assert not summary['warnings']
+
+
+def _shared_task_fixture():
+    """Three PREMATURE_STOP sessions that all belong to one dogfood task."""
+    rows = []
+    for i in range(60):
+        row = _boundary(f't{i}', f's{i}', 0, 'thanks')
+        if i < 3:
+            row.update(session_id=f'arm-session-{i}', dogfood_task_id='rare-task',
+                       next_user={'kind': 'user', 'message_id': 0, 'content': 'you forgot to run tests'})
+        rows.append(row)
+    return rows
+
+
+def test_premature_coverage_rejects_fully_stripped_task_ids(tmp_path):
+    recs = [{k: v for k, v in row.items() if k != 'dogfood_task_id'} for row in _shared_task_fixture()]
+    incoming = tmp_path / 'boundaries.jsonl'
+    cdb.write_boundaries(recs, incoming)
+    out = tmp_path / 'splits'
+    assert cdb.main([
+        '--boundaries-in', str(incoming), '--split-out', str(out), '--require-premature-coverage',
+    ]) == 2
+    assert not out.exists()
+
+
+def test_premature_coverage_rejects_one_missing_task_id(tmp_path):
+    recs = _shared_task_fixture()
+    recs[1].pop('dogfood_task_id')
+    incoming = tmp_path / 'boundaries.jsonl'
+    cdb.write_boundaries(recs, incoming)
+    out = tmp_path / 'splits'
+    assert cdb.main([
+        '--boundaries-in', str(incoming), '--split-out', str(out), '--require-premature-coverage',
+    ]) == 2
+    assert not out.exists()
+    # Retained IDs: one positive task, so three-way task coverage is infeasible and stays together.
+    summary = cdb.split_summary(cdb.stratified_split(_shared_task_fixture(), require_premature_coverage=True))
+    assert sum(x.get(cdb.PREMATURE, 0) for x in summary['tasks_by_label'].values()) == 1
+
+
+def test_premature_coverage_rejects_no_task_meta_before_collecting(tmp_path):
+    out = tmp_path / 'boundaries.jsonl'
+    assert cdb.main([
+        '--ledger', str(tmp_path / 'missing-ledger.jsonl'), '--out', str(out),
+        '--no-task-meta', '--split-out', str(tmp_path / 'splits'), '--require-premature-coverage',
+    ]) == 2
+    assert not out.exists()
+    assert not (tmp_path / 'splits').exists()

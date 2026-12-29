@@ -88,6 +88,11 @@ def group_key(record: dict[str, Any]) -> Any:
     return key
 
 
+def missing_task_id_count(records: list[dict[str, Any]]) -> int:
+    """Boundaries without a primary ``dogfood_task_id``; grouping would fall back to sessions."""
+    return sum(1 for rec in records if not rec.get('dogfood_task_id'))
+
+
 def proxy_label(record: dict[str, Any]) -> str:
     """Stratification label; boundaries no proxy rule fires for fall into one stratum."""
     label = next_user_action(record)
@@ -255,6 +260,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument('--strict', action='store_true',
                     help='exit with code 2 when any split warning fires')
     args = ap.parse_args(argv)
+    # Task-coverage mode claims task-level independence, so refuse inputs whose
+    # grouping would silently fall back to session IDs, before writing anything.
+    if args.require_premature_coverage and args.no_task_meta and not args.boundaries_in:
+        print('error: --require-premature-coverage needs dogfood_task_id; do not combine it with --no-task-meta',
+              file=sys.stderr)
+        return 2
     if args.boundaries_in:
         with Path(args.boundaries_in).open(encoding='utf-8') as fh:
             recs = [json.loads(line) for line in fh if line.strip()]
@@ -264,6 +275,14 @@ def main(argv: list[str] | None = None) -> int:
             include_task_meta=not args.no_task_meta,
             scrub_paths=not args.no_scrub_paths,
         )
+    if args.require_premature_coverage:
+        missing = missing_task_id_count(recs)
+        if missing:
+            print(f'error: --require-premature-coverage needs a dogfood_task_id on every boundary; '
+                  f'{missing} of {len(recs)} boundaries lack one (grouping would fall back to session_id)',
+                  file=sys.stderr)
+            return 2
+    if not args.boundaries_in:
         write_boundaries(recs, args.out)
     if args.split_out:
         splits = stratified_split(
