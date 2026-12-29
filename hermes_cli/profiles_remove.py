@@ -24,12 +24,44 @@ def delete_incomplete_message(canon: str, profile_dir: Path | None) -> str | Non
             f"`hermes profile delete {canon}`.")
 
 
+def unfinished_deletes() -> list[tuple[str, Path]]:
+    """``(name, dir)`` per profile whose delete did not finish: hidden from ``list_profiles`` (it
+    is tombstoned), but its files are still there, so no profile listing may hide it."""
+    from hermes_cli.profiles import _iter_named_profile_dirs
+    return [(d.name, d) for d in _iter_named_profile_dirs(incomplete_only=True)]
+
+
 def delete_failed_error(canon: str, profile_dir: Path, error: Exception) -> RuntimeError:
     """A delete whose rmtree was refused or failed; names the state it left and how to finish."""
     # delete_profile recorded the delete as incomplete before its rmtree, so files it left (even with
     # their identity files already gone) are never mistaken for a shell re-made after a finished delete.
     left = delete_incomplete_message(canon, profile_dir)
     return RuntimeError(f"Could not remove profile directory {profile_dir}: {error}" + (f". {left}" if left else ""))
+
+
+def release_held_by_this_process(profile_dir: Path) -> None:
+    """Let go of what this process (the Desktop's serve) holds of a profile about to be removed."""
+    # The Desktop serve process routes its agent/errors logs for every profile through one
+    # QueueListener. On Windows those ConcurrentRotatingFileHandler instances retain their
+    # ``.__*.lock`` files until explicitly closed, so rmtree otherwise fails with WinError 32.
+    with contextlib.suppress(Exception):
+        from hermes_logging import release_profile_log_handlers
+        _released_logs = release_profile_log_handlers(profile_dir)
+        if _released_logs:
+            print(f"✓ Released {_released_logs} profile log handler(s) held by this process")
+
+    # The profile's plugin host (``plugins.isolation: host``) runs with the profile home as its
+    # working directory, so on Windows the final rmdir fails with WinError 32 while it runs (#159497).
+    with contextlib.suppress(Exception):
+        from hermes_cli.plugins import shutdown_plugin_host_for_home
+        if shutdown_plugin_host_for_home(profile_dir):
+            print("✓ Stopped this profile's plugin host")
+
+    # And everything else this process remembers of it: plugins, their modules, parsed files.
+    with contextlib.suppress(Exception):
+        import home_retirement
+        home_retirement.retire(profile_dir)
+        home_retirement.release_soon(profile_dir)
 
 
 def record_delete_finished(profile_dir: Path) -> None:

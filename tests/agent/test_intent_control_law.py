@@ -467,15 +467,15 @@ def test_cascade_provider_fast_paths_jev_done_and_audits_suspicious_completion(h
     assert r_done['reason'] == 'cascade_jev_fast_path'
     assert audit_mock.call_count == 0
 
-    # Case 2: Jev is UNCERTAIN but below 0.60 incomplete threshold -> Stage 2 is SKIPPED (fast path).
-    h.probabilities.append({'evidence': 0.68, 'complete': 0.46, 'incomplete': 0.46, 'actionable': 0.46})
+    # Case 2: Jev is UNCERTAIN but below 0.70 incomplete threshold -> Stage 2 is SKIPPED (fast path).
+    h.probabilities.append({'evidence': 0.68, 'complete': 0.46, 'incomplete': 0.65, 'actionable': 0.46})
     r_low = judge.assess({'phase': 'completion', 'intent': {'outcome': 'fix'}}, cfg)
     assert r_low['status'] == 'available'
     assert r_low['reason'] == 'cascade_jev_fast_path'
     assert audit_mock.call_count == 0
 
-    # Case 3: Jev is UNCERTAIN and crosses 0.60 incomplete threshold -> Stage 2 trace audit triggers!
-    h.probabilities.append({'evidence': 0.68, 'complete': 0.25, 'incomplete': 0.68, 'actionable': 0.65})
+    # Case 3: Jev is UNCERTAIN and crosses 0.70 incomplete threshold -> Stage 2 trace audit triggers!
+    h.probabilities.append({'evidence': 0.68, 'complete': 0.25, 'incomplete': 0.72, 'actionable': 0.65})
     r_susp = judge.assess({'phase': 'completion', 'intent': {'outcome': 'fix'}}, cfg)
     assert r_susp['status'] == 'available'
     assert r_susp['reason'] == 'cascade_jev_then_trace_audit'

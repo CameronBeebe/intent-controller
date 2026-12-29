@@ -10,7 +10,7 @@ import pytest
 
 @pytest.fixture
 def goals_home(tmp_path, monkeypatch):
-    from hermes_cli import goals
+    from hermes_cli.goals import manager as goals
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "profile"))
     goals._DB_CACHE.clear()
     yield goals

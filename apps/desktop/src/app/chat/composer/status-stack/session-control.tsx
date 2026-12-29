@@ -4,7 +4,7 @@ import type { SubmitTextOptions } from '@/app/session/hooks/use-prompt-actions/u
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { useI18n } from '@/i18n'
-import type { SessionControlEntry } from '@/store/session-control'
+import { type SessionControlEntry, visibleControlError } from '@/store/session-control'
 
 import { SessionControlGoalSection } from './session-control-goal'
 import { SessionControlHeartbeatSection } from './session-control-heartbeat'
@@ -12,14 +12,25 @@ import { SessionControlIntentSection } from './session-control-intent'
 import { SessionControlLoopSection } from './session-control-loop'
 
 export interface SessionControlSectionsProps {
+  /** Shown session id; preserves local card state across preview-to-bound
+   *  for the same session while resetting it when switching sessions. */
+  displaySessionId: string | null
+  /** The chat's owner key (`sessionOwnerKey`): goal dialogs open under it, above this transient card. */
+  ownerKey?: null | string
   entry: SessionControlEntry
   onSubmit?: (value: string, options?: SubmitTextOptions) => Promise<boolean> | boolean
-  sessionId: string
+  /** A turn is running: a goal is never stale while it is being worked. */
+  sessionBusy?: boolean
+  /** Null for a read-only goal preview while switching chats. */
+  sessionId: string | null
 }
 
 export const SessionControlSections = memo(function SessionControlSections({
+  displaySessionId,
+  ownerKey,
   entry,
   onSubmit,
+  sessionBusy = false,
   sessionId
 }: SessionControlSectionsProps) {
   const { t } = useI18n()
@@ -36,7 +47,8 @@ export const SessionControlSections = memo(function SessionControlSections({
 
   // Action failures arrive through onFeedback (which wins below); a store
   // error with no feedback is a read/hydration failure, not a failed action.
-  const storeError = entry.error ? ctrl.controlUnavailable(entry.error) : null
+  const readError = visibleControlError(entry, sessionBusy)
+  const storeError = readError && ctrl.controlUnavailable(readError)
   const displayError = feedbackError ?? (entry.error === dismissedStoreError ? null : storeError)
 
   const handleDismissError = useCallback(() => {
@@ -55,7 +67,7 @@ export const SessionControlSections = memo(function SessionControlSections({
 
   return (
     <>
-      {displayError && (
+      {sessionId && displayError && (
         <div
           className="flex items-center justify-between gap-2 border-b border-destructive/20 bg-destructive/10 px-3 py-1.5 text-xs text-destructive"
           role="alert"
@@ -91,14 +103,19 @@ export const SessionControlSections = memo(function SessionControlSections({
       )}
       {snapshot?.goal && (
         <SessionControlGoalSection
+          disabled={!sessionId || Boolean(entry.pendingAction)}
           goal={snapshot.goal}
+          key={displaySessionId}
           onFeedback={handleFeedback}
           onSubmit={onSubmit}
-          pendingAction={entry.pendingAction}
+          ownerKey={ownerKey ?? displaySessionId ?? ''}
+          // A snapshot that is still hydrating or failed to refresh may not be the goal the backend
+          // holds now, so it never counts as idle: no one-click clear on what could be stale data.
+          sessionBusy={!sessionId || sessionBusy || entry.loading || Boolean(entry.error)}
           sessionId={sessionId}
         />
       )}
-      {snapshot?.loop && (
+      {sessionId && snapshot?.loop && (
         <SessionControlLoopSection
           loop={snapshot.loop}
           onFeedback={handleFeedback}
@@ -106,7 +123,7 @@ export const SessionControlSections = memo(function SessionControlSections({
           sessionId={sessionId}
         />
       )}
-      {snapshot?.heartbeat && (
+      {sessionId && snapshot?.heartbeat && (
         <SessionControlHeartbeatSection
           heartbeat={snapshot.heartbeat}
           onFeedback={handleFeedback}

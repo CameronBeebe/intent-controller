@@ -124,9 +124,10 @@ def _should_cascade_audit(state, answers, settings=None):
     if decision in ('DONE', 'WAIT_FOR_EVENT', 'BLOCKED'):
         return False
     # Jev returned UNCERTAIN: escalate only when Stage-1 Jev's p(incomplete) crosses the calibrated gate.
-    # Calibrated on N=33 real single+multi-turn traces: threshold 0.60 preserves 100% recall while cutting Stage-2 calls >50%.
-    raw_t = (settings or {}).get('stage1_incomplete_threshold', 0.60)
-    threshold = float(raw_t) if isinstance(raw_t, (int, float)) else 0.60
+    # Calibrated on N=89 real multi-turn traces (15 PREMATURE_STOP) with jev-1.16.0:
+    # threshold 0.70 preserves 80.0% recall (12/15, identical to 0.30..0.65) while cutting Stage-2 escalations to 20.2%.
+    raw_t = (settings or {}).get('stage1_incomplete_threshold', 0.70)
+    threshold = float(raw_t) if isinstance(raw_t, (int, float)) else 0.70
 
     def _p(key):
         val = (answers or {}).get(key)
