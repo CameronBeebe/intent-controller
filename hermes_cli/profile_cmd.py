@@ -10,6 +10,7 @@ from pathlib import Path
 import os
 import sys
 from typing import NoReturn, Optional
+from hermes_cli.profile_env import load_env_file
 
 
 def _die(msg: str, code: int = 1, *, err: bool = False) -> NoReturn:
@@ -32,8 +33,6 @@ def _is_active(p, active: str) -> bool:
 
 def _env_file_has_key(env_path: Path, key: str) -> bool:
     """True when *key* is assigned in *env_path* (unreadable/mis-encoded file → False, never aborts)."""
-    from agent.secret_scope import load_env_file
-
     return key in load_env_file(env_path)
 
 
@@ -107,7 +106,7 @@ def _profile_status(args):
 
 def _profile_list(args):
     from hermes_cli.profiles import format_profile_label, get_active_profile_name, list_profiles
-    from hermes_cli.profiles_remove import delete_incomplete_message
+    from hermes_cli.profiles_remove import delete_incomplete_message, unfinished_deletes
     profiles = list_profiles()
     active = get_active_profile_name()
     if not profiles:
@@ -123,7 +122,7 @@ def _profile_list(args):
         alias = (p.alias_name or p.name) if p.alias_path and not p.is_default else "—"
         dist = f"{p.distribution_name}@{p.distribution_version or '?'}"[:30] if p.distribution_name else "—"
         print(f"{marker}{name:<15} {model:<28} {gw:<12} {alias:<12} {dist}")
-    unfinished = _unfinished_deletes()
+    unfinished = unfinished_deletes()
     for canon, _ in unfinished:
         print(f"  {canon:<15} {'—':<28} {'delete incomplete':<12}")
     print()
@@ -133,13 +132,6 @@ def _profile_list(args):
         print()
     for line in _shared_credential_warnings(profiles):
         print(line)
-
-
-def _unfinished_deletes() -> list:
-    """``(name, dir)`` per profile whose delete did not finish: hidden from ``list_profiles`` (it
-    is tombstoned), but its files are still there, so ``profile list`` must not hide it."""
-    from hermes_cli.profiles import _iter_named_profile_dirs
-    return [(d.name, d) for d in _iter_named_profile_dirs(incomplete_only=True)]
 
 
 def _shared_credential_warnings(profiles) -> list:
@@ -317,18 +309,21 @@ def _profile_describe(args):
     auto_flag = bool(getattr(args, "auto", False))
     overwrite_flag = bool(getattr(args, "overwrite", False))
     text_value = getattr(args, "text", None)
+    # "" is a real value here: it clears the description. Only an omitted
+    # --text (None) means "no write requested" (#169253).
+    text_given = text_value is not None
     name = getattr(args, "profile_name", None)
     if all_flag and not auto_flag:
         _die("profile describe: --all requires --auto", 2, err=True)
-    if all_flag and (text_value or name):
+    if all_flag and (text_given or name):
         _die("profile describe: --all is mutually exclusive with a profile name / --text", 2, err=True)
     if not all_flag and not name:
         _die("profile describe: profile name is required (or --all --auto)", 2, err=True)
-    if text_value and auto_flag:
+    if text_given and auto_flag:
         _die("profile describe: --text is mutually exclusive with --auto", 2, err=True)
 
     # Show current description if no operation requested.
-    if name and not text_value and not auto_flag:
+    if name and not text_given and not auto_flag:
         try:
             profile_dir = _describe_target_dir(name)
         except Exception as exc:
@@ -345,10 +340,13 @@ def _profile_describe(args):
         sys.exit(0)
 
     # --text path: just write the user-authored description.
-    if text_value:
+    if text_given:
         try:
             _profiles_mod.write_profile_meta(_describe_target_dir(name), description=text_value, description_auto=False)
-            print(f"Description updated for '{name}'.")
+            if text_value.strip():
+                print(f"Description updated for '{name}'.")
+            else:
+                print(f"Cleared the description for '{name}'.")
         except Exception as exc:
             _die(f"Error: {exc}", err=True)
         sys.exit(0)

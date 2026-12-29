@@ -37,7 +37,7 @@ def assert_nudge_is_not_user_intent(h, messages, nudge_text, request):
 
 
 def test_max_iterations_summary_nudge_is_not_user_intent(harness):
-    from agent.context_compressor import MAX_ITERATIONS_SUMMARY_REQUEST
+    from agent.compaction.context_compressor import MAX_ITERATIONS_SUMMARY_REQUEST
     from run_agent import IterationBudget
 
     h = harness
