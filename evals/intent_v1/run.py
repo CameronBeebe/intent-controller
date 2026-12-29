@@ -8,6 +8,7 @@ import subprocess
 import sys
 
 from evals.intent_v1.sustained import TASKS as WORK_CASES
+from evals.intent_v1.live_auth import DEFAULT_MODEL as DEFAULT_ACTOR_MODEL, MODELS as ACTOR_MODELS
 
 ROOT = Path(__file__).resolve().parents[2]
 CASES = ('topic_swap', 'stale_edit', 'overhead')
@@ -53,7 +54,7 @@ def main(argv=None):
     parser.add_argument('--credential-home', type=Path, help='Profile to resolve read-only (default current Hermes home)')
     parser.add_argument('--allow-launch-env', action='store_true',
                         help='Authorize standalone OPENROUTER_API_KEY/TYPESAFE_API_KEY launch fallbacks only')
-    parser.add_argument('--actor-model', choices=('anthropic/claude-haiku-5.5', 'openai/gpt-6-luna'), default='anthropic/claude-haiku-5.5')
+    parser.add_argument('--actor-model', choices=ACTOR_MODELS, default=DEFAULT_ACTOR_MODEL)
     parser.add_argument('--actor-budget-usd', help='Stop before next call at provider-reported total, at most $5')
     parser.add_argument('--max-iterations', type=int, default=32, help='Existing agent iteration bound per turn (1..128; default 32)')
     parser.add_argument('--cell-timeout', type=int, default=240, help='Killable cell seconds (1..900; default 240)')

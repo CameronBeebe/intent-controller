@@ -89,7 +89,7 @@ def test_topic_swap_live_worker_real_http_boundaries(tmp_path, arm):
         (tmp_path / folder).mkdir()
     cfg = {**config(arm), 'model': 'jev-1.14.0', 'max_assessments': None}
     plan = {'case': 'topic_swap', 'task': task('topic_swap'), 'arm': arm, 'config': cfg,
-            'actor_model': 'anthropic/claude-haiku-5.5',
+            'actor_model': 'mistralai/mistral-5-nano',
             'spend_root': str(tmp_path), 'actor_budget_usd': '5', 'max_iterations': 32,
             'max_output_tokens': 1024, 'deadline_epoch': 9999999999}
     save(tmp_path / 'cell.json', plan)
