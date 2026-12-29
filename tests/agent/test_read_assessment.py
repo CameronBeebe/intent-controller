@@ -53,7 +53,7 @@ def test_reads_are_unchanged_and_annotations_are_private_correlated(tmp_path, mo
         path = tmp_path / f"fixture-{i}.txt"
         path.write_text(f"fixture {i}")
         calls.append({"path": str(path), "declared_intent": f"Inspect fixture {i}"})
-    from tools import file_tools
+    from tools.builtin.files import tool as file_tools
     with patch.object(file_tools, "read_file_tool", wraps=file_tools.read_file_tool) as reader:
         messages = _execute(agent, calls, mode)
     assert reader.call_count == 2
@@ -109,7 +109,7 @@ def test_classifier_failure_never_breaks_or_reexecutes_reads(tmp_path, monkeypat
     monkeypatch.setattr(adapter, "http_client", lambda **kw: real_client(transport=httpx.MockTransport(serve), **kw))
     path = tmp_path / "fixture.txt"
     path.write_text("unchanged")
-    from tools import file_tools
+    from tools.builtin.files import tool as file_tools
     with patch.object(file_tools, "read_file_tool", wraps=file_tools.read_file_tool) as reader:
         messages = _execute(_agent(), [{"path": str(path)}], mode)
     assert reader.call_count == 1
@@ -179,7 +179,7 @@ def test_errors_and_direct_reads_do_not_trigger_assessment(tmp_path, monkeypatch
     monkeypatch.setattr(adapter, "http_client", forbidden)
     monkeypatch.setenv("TYPESAFE_API_KEY", "synthetic")
     _execute(_agent(), [{"path": str(tmp_path / "absent.txt")}])
-    from tools.file_tools import read_file_tool
+    from tools.builtin.files.tool import read_file_tool
     path = tmp_path / "direct.txt"
     path.write_text("direct fixture")
     assert "direct fixture" in read_file_tool(str(path))

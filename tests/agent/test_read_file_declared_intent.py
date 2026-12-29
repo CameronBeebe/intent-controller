@@ -83,7 +83,7 @@ def test_missing_intent_is_rejected_before_file_reader(tmp_path, mode, intent):
     agent = _agent()
     path = tmp_path / "input.txt"
     path.write_text("private fixture content", encoding="utf-8")
-    from tools import file_tools
+    from tools.builtin.files import tool as file_tools
     with patch.object(file_tools, "read_file_tool", wraps=file_tools.read_file_tool) as reader:
         args = {"path": str(path)}
         if intent is not None:
@@ -243,7 +243,7 @@ def test_cli_progress_never_renders_intent_even_without_path(tmp_path, capsys, w
 @pytest.mark.parametrize("mode", ["sequential", "concurrent"])
 def test_mixed_batch_rejects_only_invalid_call_and_keeps_correlation(tmp_path, monkeypatch, mode):
     from hermes_cli.plugins import get_plugin_manager
-    from tools import file_tools
+    from tools.builtin.files import tool as file_tools
 
     _configure(True)
     agent = _agent()
@@ -275,7 +275,7 @@ def test_mixed_batch_rejects_only_invalid_call_and_keeps_correlation(tmp_path, m
 @pytest.mark.parametrize("valid", [False, True])
 def test_validation_uses_replacement_intent(tmp_path, monkeypatch, mode, stage, valid):
     from hermes_cli.plugins import get_plugin_manager
-    from tools import file_tools
+    from tools.builtin.files import tool as file_tools
 
     _configure(True)
     agent = _agent()
