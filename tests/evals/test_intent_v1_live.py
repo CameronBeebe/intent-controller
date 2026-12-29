@@ -74,7 +74,7 @@ def test_live_transport_captures_actual_cost_without_reservations(tmp_path):
                         'choices': [{'index': 0, 'message': {'role': 'assistant', 'content': 'title'}, 'finish_reason': 'stop'}],
                         'usage': {'prompt_tokens': 10, 'completion_tokens': 2, 'total_tokens': 12, 'cost': .00001}}
             return Response()
-    plan = {'actor_model': 'anthropic/claude-haiku-5.5', 'rates': {'input': '.000001', 'output': '.0000025', 'request': '0'},
+    plan = {'actor_model': 'mistralai/mistral-5-nano', 'rates': {'input': '.000001', 'output': '.0000025', 'request': '0'},
             'spend_root': str(tmp_path), 'actor_budget_usd': '1', 'max_output_tokens': 512,
             'max_input_bound': 131072, 'max_iterations': 2, 'deadline_epoch': 9999999999}
     actor = Actor(tmp_path, plan, key, http=HTTP())
@@ -100,7 +100,7 @@ def test_failed_actor_http_attempt_has_unknown_cost_and_no_retry(tmp_path):
         def post(self, *args, **kwargs):
             self.calls += 1
             raise RuntimeError('do not persist secret-key')
-    plan = {'actor_model': 'anthropic/claude-haiku-5.5', 'rates': {'input': '.000001', 'output': '.0000025', 'request': '0'},
+    plan = {'actor_model': 'mistralai/mistral-5-nano', 'rates': {'input': '.000001', 'output': '.0000025', 'request': '0'},
             'spend_root': str(tmp_path), 'actor_budget_usd': '.01', 'max_output_tokens': 512,
             'max_input_bound': 131072, 'max_iterations': 4, 'deadline_epoch': 9999999999}
     http = HTTP()
@@ -131,7 +131,7 @@ def test_live_worker_uses_real_loop_not_scripted_answer(tmp_path, monkeypatch, l
     monkeypatch.chdir(tmp_path)
     cfg = config('A')
     cfg.update(model='jev-1.14.0', max_assessments=None)
-    plan = {'case': 'overhead', 'arm': 'A', 'config': cfg, 'actor_model': 'anthropic/claude-haiku-5.5',
+    plan = {'case': 'overhead', 'arm': 'A', 'config': cfg, 'actor_model': 'mistralai/mistral-5-nano',
             'rates': {'input': '.000001', 'output': '.0000025', 'request': '0'},
             'spend_root': str(tmp_path), 'actor_budget_usd': '1', 'max_output_tokens': 512,
             'max_input_bound': 131072, 'max_iterations': 4, 'deadline_epoch': 9999999999}
@@ -247,3 +247,42 @@ def test_judge_has_no_count_cap_and_persists_connect_failure(tmp_path, monkeypat
     assert judge.judge_calls == 21
     failure = (tmp_path / 'judge_responses.jsonl').read_text()
     assert 'ConnectError' in failure and 'secret-judge' not in failure
+
+
+def test_actor_reasoning_follows_catalog_supported_efforts():
+    from evals.intent_v1.live_auth import DEFAULT_MODEL, MODELS
+    from evals.intent_v1.live_transport import actor_reasoning
+    assert DEFAULT_MODEL == 'mistralai/mistral-5-nano'
+    assert MODELS == ('mistralai/mistral-5-nano',)
+    assert not any('anthropic' in m or 'claude' in m for m in MODELS)
+    # No catalog row, or a row that allows disabling reasoning: keep the harness default.
+    assert actor_reasoning({}) == {'effort': 'none'}
+    assert actor_reasoning({'actor_metadata': {'reasoning': {'supported_efforts': ['high', 'none']}}}) == {'effort': 'none'}
+    # Mandatory-reasoning catalog row without 'none': use its lowest supported effort.
+    mistral = {'reasoning': {'mandatory': True, 'supported_efforts': ['max', 'high', 'low']}}
+    assert actor_reasoning({'actor_metadata': mistral}) == {'effort': 'low'}
+
+
+def test_live_transport_sends_supported_reasoning_effort(tmp_path):
+    from evals.intent_v1.live_transport import Actor
+    sent = []
+
+    class HTTP:
+        def post(self, url, **kwargs):
+            sent.append(kwargs['json'])
+            class Response:
+                status_code = 200
+                def raise_for_status(self):
+                    pass
+                def json(self):
+                    return {'id': 'test', 'created': 1, 'object': 'chat.completion', 'model': 'test',
+                        'choices': [{'index': 0, 'message': {'role': 'assistant', 'content': 'ok'}, 'finish_reason': 'stop'}],
+                        'usage': {'prompt_tokens': 1, 'completion_tokens': 1, 'total_tokens': 2, 'cost': .000001}}
+            return Response()
+    plan = {'actor_model': 'mistralai/mistral-5-nano',
+            'actor_metadata': {'reasoning': {'mandatory': True, 'supported_efforts': ['max', 'high', 'low']}},
+            'spend_root': str(tmp_path), 'actor_budget_usd': '1', 'max_output_tokens': 512,
+            'deadline_epoch': 9999999999}
+    Actor(tmp_path, plan, 'secret-key', http=HTTP()).create(messages=[{'role': 'user', 'content': 'x'}], tools=[])
+    assert sent[0]['model'] == 'mistralai/mistral-5-nano'
+    assert sent[0]['reasoning'] == {'effort': 'low'}

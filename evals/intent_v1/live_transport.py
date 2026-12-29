@@ -55,6 +55,29 @@ def deadline(plan):
     return min(30, remaining)
 
 
+# Lowest-to-highest order used only to pick the cheapest supported reasoning effort.
+_EFFORT_ORDER = ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')
+
+
+def actor_reasoning(plan):
+    """Reasoning control for the actor, from the preflight catalog row when available.
+
+    The harness prefers ``none`` (no hidden reasoning tokens). Models whose catalog
+    row lists efforts without ``none`` (for example mandatory-reasoning models) get
+    their lowest supported effort instead, so ``require_parameters`` cannot reject
+    the request.
+    """
+    metadata = plan.get('actor_metadata') or {}
+    reasoning = metadata.get('reasoning') if isinstance(metadata, dict) else None
+    efforts = reasoning.get('supported_efforts') if isinstance(reasoning, dict) else None
+    if not isinstance(efforts, list) or not efforts or 'none' in efforts:
+        return {'effort': 'none'}
+    for effort in _EFFORT_ORDER:
+        if effort in efforts:
+            return {'effort': effort}
+    return {'effort': str(efforts[0])}
+
+
 class Actor:
     def __init__(self, cell, plan, key, *, http=None):
         import httpx
@@ -97,7 +120,7 @@ class Actor:
         payload.pop('top_p', None)
         payload.pop('reasoning_effort', None)
         payload.update(model=self.plan['actor_model'], max_tokens=self.plan['max_output_tokens'],
-                       stream=False, reasoning={'effort': 'none'}, usage={'include': True},
+                       stream=False, reasoning=actor_reasoning(self.plan), usage={'include': True},
                        provider={'allow_fallbacks': False, 'require_parameters': True})
         payload.pop('transforms', None)
         def text_only(content):
