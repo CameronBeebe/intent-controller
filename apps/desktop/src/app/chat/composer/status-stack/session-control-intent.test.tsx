@@ -103,4 +103,52 @@ describe('SessionControlIntentSection', () => {
       })
     })
   })
+
+  it('keeps intent details visible but disables changes during a read-only preview', () => {
+    const runSpy = vi
+      .spyOn(sessionControlStore, 'runSessionControlAction')
+      .mockResolvedValue({ display: null, message: null, notice: null, output: 'ok', type: 'exec' })
+
+    const view = render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <SessionControlIntentSection
+          intent={SAMPLE_INTENT}
+          onFeedback={vi.fn()}
+          pendingAction={null}
+          sessionId={null}
+        />
+      </I18nProvider>
+    )
+
+    expect(view.container.textContent).toContain('Ship intent controller on CLI and Desktop')
+    const pause = view.getByLabelText('Pause intent control') as HTMLButtonElement
+    const edit = view.getByLabelText('Edit overarching aim') as HTMLButtonElement
+    expect(pause.disabled).toBe(true)
+    expect(edit.disabled).toBe(true)
+    fireEvent.click(pause)
+    fireEvent.click(edit)
+    expect(view.queryByLabelText('Intent outcome')).toBeNull()
+
+    fireEvent.click(view.getByLabelText('View details'))
+    expect(view.getAllByText('Pin').length + view.getAllByText('Unpin').length).toBeGreaterThan(0)
+    for (const label of ['Edit', 'Pin', 'Unpin']) {
+      for (const button of view.queryAllByText(label)) {
+        expect((button.closest('button') as HTMLButtonElement).disabled).toBe(true)
+        fireEvent.click(button)
+      }
+    }
+    expect(runSpy).not.toHaveBeenCalled()
+
+    view.rerender(
+      <I18nProvider configClient={null} initialLocale="en">
+        <SessionControlIntentSection
+          intent={SAMPLE_INTENT}
+          onFeedback={vi.fn()}
+          pendingAction={null}
+          sessionId="sess-intent"
+        />
+      </I18nProvider>
+    )
+    expect((view.getByLabelText('Pause intent control') as HTMLButtonElement).disabled).toBe(false)
+  })
 })
