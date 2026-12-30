@@ -14,7 +14,7 @@ from utils import base_url_host_matches
 # Static OpenRouter fallback when the live /v1/models capability cache is cold.
 _OPENROUTER_REASONING_PREFIXES = (
     "deepseek/", "anthropic/", "openai/", "x-ai/", "google/gemini-2", "google/gemma-4",
-    "qwen/qwen3", "tencent/hy", "xiaomi/",
+    "qwen/qwen3", "tencent/hy", "xiaomi/", "mistralai/",
 )
 
 # Hosts whose reasoning gate core owns: a plugin claiming one in ``hostnames`` never replaces it.
@@ -119,6 +119,9 @@ class ReasoningParamsMixin:
             caps = None
         if caps is not None:
             return bool(caps.get("supports_reasoning"))
+        cfg = getattr(self, "reasoning_config", None)
+        if isinstance(cfg, dict) and (cfg.get("effort") or cfg.get("enabled") is True):
+            return True
         model = (self.model or "").lower()
         return any(model.startswith(prefix) for prefix in _OPENROUTER_REASONING_PREFIXES)
 

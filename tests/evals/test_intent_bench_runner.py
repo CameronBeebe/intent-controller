@@ -72,3 +72,26 @@ def test_select_endpoint_pricing_and_regular_vs_billed_costs() -> None:
     assert costs['regular_cold_start_usd'] == pytest.approx(0.135)
     assert costs['billed_cached_usd'] == pytest.approx(0.044375)
     assert costs['billed_cold_start_usd'] == pytest.approx(0.0675)
+
+
+def test_cold_openrouter_agent_forwards_explicit_reasoning_config(tmp_path, monkeypatch) -> None:
+    from agent.chat_completion_helpers import build_api_kwargs
+    from run_agent import AIAgent
+
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    agent = AIAgent(
+        model='vendor-x/new-reasoning-model',
+        provider='openrouter',
+        api_key='sk-or-test',
+        base_url='https://openrouter.ai/api/v1',
+        quiet_mode=True,
+        max_tokens=16384,
+        reasoning_config={'effort': 'low'},
+        skip_context_files=True,
+        skip_memory=True,
+        skip_background_review=True,
+    )
+    assert agent._supports_reasoning_extra_body() is True
+    kwargs = build_api_kwargs(agent, [{'role': 'user', 'content': 'hi'}], [])
+    extra = kwargs.get('extra_body') or {}
+    assert (extra.get('reasoning') or {}).get('effort') == 'low'
