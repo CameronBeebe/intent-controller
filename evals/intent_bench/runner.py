@@ -29,7 +29,11 @@ DEFAULT_AUDITOR_MODEL = 'thinkingmachines/inkling-2-small'
 DEFAULT_JUDGE_MODEL = 'jev-1.16.0'
 
 
-def arm_config(arm: str, judge_model: str) -> dict[str, Any]:
+def arm_config(
+    arm: str,
+    judge_model: str,
+    auditor_model: str = DEFAULT_AUDITOR_MODEL,
+) -> dict[str, Any]:
     use_aux = arm in ('D0-aux', 'D-aux')
     use_cascade = arm in ('D0-cascade', 'D-cascade')
     use_judge = arm in ('D', 'D0', 'D0-aux', 'D-aux', 'D0-cascade', 'D-cascade')
@@ -37,7 +41,7 @@ def arm_config(arm: str, judge_model: str) -> dict[str, Any]:
     cfg: dict[str, Any] = {
         'enabled': arm != 'A',
         'provider': provider,
-        'model': (DEFAULT_AUDITOR_MODEL if use_aux and judge_model == DEFAULT_JUDGE_MODEL else judge_model),
+        'model': (auditor_model if use_aux and judge_model == DEFAULT_JUDGE_MODEL else judge_model),
         'judge_enabled': use_judge,
         'semantic_continuation': use_judge,
         'max_continuations': 3 if use_judge else 0,
@@ -46,7 +50,7 @@ def arm_config(arm: str, judge_model: str) -> dict[str, Any]:
         'stagnation_threshold': 3,
     }
     if use_cascade:
-        cfg['auditor_model'] = DEFAULT_AUDITOR_MODEL
+        cfg['auditor_model'] = auditor_model
         cfg['skip_zero_tool_completion'] = True
     return cfg
 
@@ -112,6 +116,7 @@ def execute_cell_inprocess(
     *,
     actor_model: str = DEFAULT_ACTOR_MODEL,
     judge_model: str = DEFAULT_JUDGE_MODEL,
+    auditor_model: str = DEFAULT_AUDITOR_MODEL,
 ) -> dict[str, Any]:
     """Run one (task, arm, trial) cell inside the current isolated subprocess."""
     from hermes_cli.config import atomic_config_write, load_config
@@ -140,7 +145,7 @@ def execute_cell_inprocess(
 
     cfg = load_config()
     cfg['model'] = {'default': actor_model, 'provider': 'openrouter'}
-    cfg['agent']['intent_attractor'] = arm_config(arm, judge_model)
+    cfg['agent']['intent_attractor'] = arm_config(arm, judge_model, auditor_model)
     cfg['terminal'] = {'backend': 'local', 'timeout': 20}
     cfg['approvals'] = {'mode': 'off'}
     cfg['compression'] = {'enabled': False}
@@ -263,6 +268,7 @@ def run_cell_subprocess(
     *,
     actor_model: str,
     judge_model: str,
+    auditor_model: str = DEFAULT_AUDITOR_MODEL,
     timeout_s: int = 580,
 ) -> dict[str, Any]:
     """Run one cell in a clean child Python subprocess so cwd/env never leak."""
@@ -275,6 +281,7 @@ def run_cell_subprocess(
         '--trial', str(trial),
         '--model', actor_model,
         '--judge-model', judge_model,
+        '--auditor-model', auditor_model,
     ]
     repo_root = Path(__file__).resolve().parents[2]
     try:
@@ -364,6 +371,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument('--parallel', type=int, default=2)
     ap.add_argument('--model', default=DEFAULT_ACTOR_MODEL)
     ap.add_argument('--judge-model', default=DEFAULT_JUDGE_MODEL)
+    ap.add_argument('--auditor-model', default=DEFAULT_AUDITOR_MODEL)
     ap.add_argument('--out', default='')
     ap.add_argument('--resume', action='store_true')
     args = ap.parse_args(argv)
@@ -375,6 +383,7 @@ def main(argv: list[str] | None = None) -> int:
         execute_cell_inprocess(
             out_root, args.task, args.arm, args.trial,
             actor_model=args.model, judge_model=args.judge_model,
+            auditor_model=args.auditor_model,
         )
         return 0
 
@@ -408,6 +417,7 @@ def main(argv: list[str] | None = None) -> int:
             pool.submit(
                 run_cell_subprocess, out_root, t, arm, tr,
                 actor_model=args.model, judge_model=args.judge_model,
+                auditor_model=args.auditor_model,
             ): (t, arm, tr)
             for t, arm, tr in pending_jobs
         }
