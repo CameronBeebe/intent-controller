@@ -95,3 +95,33 @@ def test_hindsight_payload_and_silver_stratified_split() -> None:
     assert sum(summary['by_label'][s].get('PREMATURE_STOP', 0) for s in ('train', 'dev', 'test')) == 3
     # Sanity check valid JSON serialization of summary
     assert json.loads(json.dumps(summary))['total'] == 6
+
+
+def test_call_openrouter_silver_supports_reasoning_models(monkeypatch: pytest.MonkeyPatch) -> None:
+    from evals.intent_bench import silver_label_boundaries as slb
+
+    captured: dict = {}
+
+    class _FakeResp:
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+        def read(self) -> bytes:
+            return json.dumps({
+                'model': 'mistralai/mistral-5-nano',
+                'choices': [{'message': {'content': '{"label": "SESSION_COMPLETE", "rationale": "All checks passed."}'}}],
+                'usage': {'cost': 0.0001},
+            }).encode('utf-8')
+
+    def _fake_urlopen(req, timeout=45.0):
+        captured['body'] = json.loads(req.data.decode('utf-8'))
+        return _FakeResp()
+
+    monkeypatch.setattr(slb.urllib.request, 'urlopen', _fake_urlopen)
+    out = slb.call_openrouter_silver({'assistant_stop_text': 'Done.'}, model='mistralai/mistral-5-nano', api_key='sk-test')
+    assert out['label'] == 'SESSION_COMPLETE'
+    assert out['cost_usd'] == 0.0001
+    assert captured['body']['max_tokens'] >= 2048
+    assert captured['body']['reasoning'] == {'effort': 'low'}
+    assert captured['body']['usage'] == {'include': True}

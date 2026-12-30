@@ -645,3 +645,29 @@ def test_resolved_models_counts_cache_hits_too(fixture_records, tmp_path, monkey
     assert tre.main(argv) == 0
     report = json.loads((tmp_path / 'r2.json').read_text(encoding='utf-8'))
     assert report['resolved_models']['response_model_counts'] == {'fresh-model': 2}
+
+
+def test_cost_latency_handles_jev_and_cascade_token_shapes() -> None:
+    from evals.intent_bench.trace_replay_eval import _cost_latency
+
+    jev_results = [
+        {'response': {'latency_ms': 150, 'usage': {'input_tokens': 1600, 'output_tokens': 150}}, 'cache_hit': False},
+        {'response': {'latency_ms': 250, 'usage': {'input_tokens': 2400, 'output_tokens': 150}}, 'cache_hit': True},
+    ]
+    m_jev = _cost_latency(jev_results, usd_per_mtok=0.042)
+    assert m_jev['mean_total_tokens'] == 2150.0
+    assert m_jev['mean_latency_ms'] == 200.0
+    assert m_jev['usd_per_boundary'] is not None and m_jev['usd_per_boundary'] > 0
+
+    cascade_results = [
+        {
+            'response': {
+                'latency_ms': 1200,
+                'usage': {'input_tokens': 1500, 'output_tokens': 100},
+                'stage2_audit': {'usage': {'prompt_tokens': 1400, 'completion_tokens': 400, 'total_tokens': 1800}},
+            },
+            'cache_hit': False,
+        },
+    ]
+    m_cas = _cost_latency(cascade_results, usd_per_mtok=None)
+    assert m_cas['mean_total_tokens'] == 3400.0

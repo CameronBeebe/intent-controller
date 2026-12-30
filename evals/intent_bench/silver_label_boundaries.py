@@ -103,7 +103,9 @@ def call_openrouter_silver(
     body = json.dumps({
         'model': model,
         'temperature': 0.0,
-        'max_tokens': 256,
+        'max_tokens': 2048,
+        'reasoning': {'effort': 'low'},
+        'usage': {'include': True},
         'response_format': {'type': 'json_object'},
         'messages': [
             {'role': 'system', 'content': _SYSTEM_PROMPT},
