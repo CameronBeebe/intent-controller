@@ -289,10 +289,35 @@ def _ci_95(values: list[float], n_resamples: int, seed: int):
     return [low, high]
 
 
+def _usage_tokens(usage: Any) -> int:
+    if not isinstance(usage, dict):
+        return 0
+    total = usage.get('total_tokens')
+    if isinstance(total, (int, float)) and total > 0:
+        return int(total)
+    inp = usage.get('input_tokens')
+    if not isinstance(inp, (int, float)):
+        inp = usage.get('prompt_tokens')
+    out = usage.get('output_tokens')
+    if not isinstance(out, (int, float)):
+        out = usage.get('completion_tokens')
+    return int(inp or 0) + int(out or 0)
+
+
+def _response_tokens(response: dict[str, Any]) -> int:
+    if not isinstance(response, dict):
+        return 0
+    total = _usage_tokens(response.get('usage'))
+    stage2 = response.get('stage2_audit')
+    if isinstance(stage2, dict):
+        total += _usage_tokens(stage2.get('usage'))
+    return total
+
+
 def _cost_latency(results: list[dict[str, Any]], usd_per_mtok: float | None) -> dict[str, Any]:
     latencies = [r['response']['latency_ms'] for r in results
                  if isinstance(r['response'].get('latency_ms'), (int, float))]
-    tokens = [int((r['response'].get('usage') or {}).get('total_tokens') or 0) for r in results]
+    tokens = [_response_tokens(r['response']) for r in results]
     total_tokens = sum(tokens)
     return {
         'mean_latency_ms': round(sum(latencies) / len(latencies), 1) if latencies else None,
