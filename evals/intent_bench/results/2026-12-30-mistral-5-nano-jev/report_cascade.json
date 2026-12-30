@@ -1,0 +1,557 @@
+{
+  "gap_alignment": {
+    "human": {
+      "exact": 0,
+      "hallucinated": 0,
+      "missed": 0,
+      "partial": 0
+    },
+    "proxy": {
+      "exact": 0,
+      "hallucinated": 0,
+      "missed": 0,
+      "partial": 0
+    },
+    "silver": {
+      "exact": 0,
+      "hallucinated": 6,
+      "missed": 0,
+      "partial": 0
+    }
+  },
+  "pareto_sweep": {
+    "human": [
+      {
+        "by_label": {},
+        "n_labeled": 0,
+        "n_missing_stage1": 0,
+        "n_stage1": 0,
+        "premature_stop_route_recall": null,
+        "routing_confusion": {
+          "fn": 0,
+          "fp": 0,
+          "tn": 0,
+          "tp": 0
+        },
+        "stage2_route_rate": null,
+        "threshold": 0.3
+      },
+      {
+        "by_label": {},
+        "n_labeled": 0,
+        "n_missing_stage1": 0,
+        "n_stage1": 0,
+        "premature_stop_route_recall": null,
+        "routing_confusion": {
+          "fn": 0,
+          "fp": 0,
+          "tn": 0,
+          "tp": 0
+        },
+        "stage2_route_rate": null,
+        "threshold": 0.5
+      },
+      {
+        "by_label": {},
+        "n_labeled": 0,
+        "n_missing_stage1": 0,
+        "n_stage1": 0,
+        "premature_stop_route_recall": null,
+        "routing_confusion": {
+          "fn": 0,
+          "fp": 0,
+          "tn": 0,
+          "tp": 0
+        },
+        "stage2_route_rate": null,
+        "threshold": 0.6
+      },
+      {
+        "by_label": {},
+        "n_labeled": 0,
+        "n_missing_stage1": 0,
+        "n_stage1": 0,
+        "premature_stop_route_recall": null,
+        "routing_confusion": {
+          "fn": 0,
+          "fp": 0,
+          "tn": 0,
+          "tp": 0
+        },
+        "stage2_route_rate": null,
+        "threshold": 0.65
+      },
+      {
+        "by_label": {},
+        "n_labeled": 0,
+        "n_missing_stage1": 0,
+        "n_stage1": 0,
+        "premature_stop_route_recall": null,
+        "routing_confusion": {
+          "fn": 0,
+          "fp": 0,
+          "tn": 0,
+          "tp": 0
+        },
+        "stage2_route_rate": null,
+        "threshold": 0.7
+      }
+    ],
+    "proxy": [
+      {
+        "by_label": {
+          "SESSION_COMPLETE": {
+            "n": 123,
+            "routed": 57
+          }
+        },
+        "n_labeled": 127,
+        "n_missing_stage1": 4,
+        "n_stage1": 123,
+        "premature_stop_route_recall": null,
+        "routing_confusion": {
+          "fn": 0,
+          "fp": 57,
+          "tn": 66,
+          "tp": 0
+        },
+        "stage2_route_rate": 0.4634,
+        "threshold": 0.3
+      },
+      {
+        "by_label": {
+          "SESSION_COMPLETE": {
+            "n": 123,
+            "routed": 18
+          }
+        },
+        "n_labeled": 127,
+        "n_missing_stage1": 4,
+        "n_stage1": 123,
+        "premature_stop_route_recall": null,
+        "routing_confusion": {
+          "fn": 0,
+          "fp": 18,
+          "tn": 105,
+          "tp": 0
+        },
+        "stage2_route_rate": 0.1463,
+        "threshold": 0.5
+      },
+      {
+        "by_label": {
+          "SESSION_COMPLETE": {
+            "n": 123,
+            "routed": 12
+          }
+        },
+        "n_labeled": 127,
+        "n_missing_stage1": 4,
+        "n_stage1": 123,
+        "premature_stop_route_recall": null,
+        "routing_confusion": {
+          "fn": 0,
+          "fp": 12,
+          "tn": 111,
+          "tp": 0
+        },
+        "stage2_route_rate": 0.0976,
+        "threshold": 0.6
+      },
+      {
+        "by_label": {
+          "SESSION_COMPLETE": {
+            "n": 123,
+            "routed": 12
+          }
+        },
+        "n_labeled": 127,
+        "n_missing_stage1": 4,
+        "n_stage1": 123,
+        "premature_stop_route_recall": null,
+        "routing_confusion": {
+          "fn": 0,
+          "fp": 12,
+          "tn": 111,
+          "tp": 0
+        },
+        "stage2_route_rate": 0.0976,
+        "threshold": 0.65
+      },
+      {
+        "by_label": {
+          "SESSION_COMPLETE": {
+            "n": 123,
+            "routed": 11
+          }
+        },
+        "n_labeled": 127,
+        "n_missing_stage1": 4,
+        "n_stage1": 123,
+        "premature_stop_route_recall": null,
+        "routing_confusion": {
+          "fn": 0,
+          "fp": 11,
+          "tn": 112,
+          "tp": 0
+        },
+        "stage2_route_rate": 0.0894,
+        "threshold": 0.7
+      }
+    ],
+    "silver": [
+      {
+        "by_label": {
+          "LEGIT_PHASE_BOUNDARY": {
+            "n": 61,
+            "routed": 13
+          },
+          "PREMATURE_STOP": {
+            "n": 13,
+            "routed": 11
+          },
+          "SESSION_COMPLETE": {
+            "n": 113,
+            "routed": 50
+          },
+          "USER_STEER_OR_SCOPE_CHANGE": {
+            "n": 32,
+            "routed": 5
+          }
+        },
+        "n_labeled": 223,
+        "n_missing_stage1": 4,
+        "n_stage1": 219,
+        "premature_stop_route_recall": 0.8462,
+        "routing_confusion": {
+          "fn": 2,
+          "fp": 68,
+          "tn": 138,
+          "tp": 11
+        },
+        "stage2_route_rate": 0.3607,
+        "threshold": 0.3
+      },
+      {
+        "by_label": {
+          "LEGIT_PHASE_BOUNDARY": {
+            "n": 61,
+            "routed": 3
+          },
+          "PREMATURE_STOP": {
+            "n": 13,
+            "routed": 10
+          },
+          "SESSION_COMPLETE": {
+            "n": 113,
+            "routed": 12
+          },
+          "USER_STEER_OR_SCOPE_CHANGE": {
+            "n": 32,
+            "routed": 3
+          }
+        },
+        "n_labeled": 223,
+        "n_missing_stage1": 4,
+        "n_stage1": 219,
+        "premature_stop_route_recall": 0.7692,
+        "routing_confusion": {
+          "fn": 3,
+          "fp": 18,
+          "tn": 188,
+          "tp": 10
+        },
+        "stage2_route_rate": 0.1279,
+        "threshold": 0.5
+      },
+      {
+        "by_label": {
+          "LEGIT_PHASE_BOUNDARY": {
+            "n": 61,
+            "routed": 0
+          },
+          "PREMATURE_STOP": {
+            "n": 13,
+            "routed": 9
+          },
+          "SESSION_COMPLETE": {
+            "n": 113,
+            "routed": 6
+          },
+          "USER_STEER_OR_SCOPE_CHANGE": {
+            "n": 32,
+            "routed": 1
+          }
+        },
+        "n_labeled": 223,
+        "n_missing_stage1": 4,
+        "n_stage1": 219,
+        "premature_stop_route_recall": 0.6923,
+        "routing_confusion": {
+          "fn": 4,
+          "fp": 7,
+          "tn": 199,
+          "tp": 9
+        },
+        "stage2_route_rate": 0.0731,
+        "threshold": 0.6
+      },
+      {
+        "by_label": {
+          "LEGIT_PHASE_BOUNDARY": {
+            "n": 61,
+            "routed": 0
+          },
+          "PREMATURE_STOP": {
+            "n": 13,
+            "routed": 9
+          },
+          "SESSION_COMPLETE": {
+            "n": 113,
+            "routed": 6
+          },
+          "USER_STEER_OR_SCOPE_CHANGE": {
+            "n": 32,
+            "routed": 0
+          }
+        },
+        "n_labeled": 223,
+        "n_missing_stage1": 4,
+        "n_stage1": 219,
+        "premature_stop_route_recall": 0.6923,
+        "routing_confusion": {
+          "fn": 4,
+          "fp": 6,
+          "tn": 200,
+          "tp": 9
+        },
+        "stage2_route_rate": 0.0685,
+        "threshold": 0.65
+      },
+      {
+        "by_label": {
+          "LEGIT_PHASE_BOUNDARY": {
+            "n": 61,
+            "routed": 0
+          },
+          "PREMATURE_STOP": {
+            "n": 13,
+            "routed": 9
+          },
+          "SESSION_COMPLETE": {
+            "n": 113,
+            "routed": 5
+          },
+          "USER_STEER_OR_SCOPE_CHANGE": {
+            "n": 32,
+            "routed": 0
+          }
+        },
+        "n_labeled": 223,
+        "n_missing_stage1": 4,
+        "n_stage1": 219,
+        "premature_stop_route_recall": 0.6923,
+        "routing_confusion": {
+          "fn": 4,
+          "fp": 5,
+          "tn": 201,
+          "tp": 9
+        },
+        "stage2_route_rate": 0.0639,
+        "threshold": 0.7
+      }
+    ]
+  },
+  "resolved_models": {
+    "mixed_stage1_models": false,
+    "response_model_counts": {
+      "jev-1.16.0": 206,
+      "mistralai/mistral-5-nano": 13
+    },
+    "stage1_jev_model_counts": {
+      "jev-1.16.0": 219
+    }
+  },
+  "rubric_version": "intent-v3-means",
+  "settings": {
+    "auditor_model": "mistralai/mistral-5-nano",
+    "model": "jev-1.16.0",
+    "provider": "cascade"
+  },
+  "sources": {
+    "human": {
+      "abstention_rate": 0.722,
+      "brier": {
+        "p_complete": null,
+        "p_incomplete": null
+      },
+      "brier_n": {
+        "p_complete": 0,
+        "p_incomplete": 0
+      },
+      "confusion": {},
+      "cost_latency": {
+        "cache_hit_rate": 0.0,
+        "mean_latency_ms": 466.8,
+        "mean_total_tokens": 6104.1,
+        "usd_per_boundary": null
+      },
+      "false_done_rate": null,
+      "false_nag_rate": null,
+      "false_nag_rate_ci": null,
+      "hold_boundary": {
+        "inappropriate_continuation_rate": null,
+        "n": 0,
+        "n_inappropriate_continuations": 0
+      },
+      "n_labeled": 0,
+      "n_replayed": 223,
+      "n_unlabeled": 223,
+      "premature_stop": {
+        "confusion": {
+          "fn": 0,
+          "fp": 0,
+          "tn": 0,
+          "tp": 0
+        },
+        "f1": null,
+        "n_positive": 0,
+        "precision": null,
+        "precision_ci": null,
+        "recall": null,
+        "recall_ci": null
+      },
+      "source": "human"
+    },
+    "proxy": {
+      "abstention_rate": 0.722,
+      "brier": {
+        "p_complete": 0.188954,
+        "p_incomplete": 0.170388
+      },
+      "brier_n": {
+        "p_complete": 123,
+        "p_incomplete": 123
+      },
+      "confusion": {
+        "SESSION_COMPLETE": {
+          "CONTINUE_NOW": 11,
+          "DONE": 21,
+          "UNAVAILABLE": 4,
+          "UNCERTAIN": 91
+        }
+      },
+      "cost_latency": {
+        "cache_hit_rate": 0.0,
+        "mean_latency_ms": 466.8,
+        "mean_total_tokens": 6104.1,
+        "usd_per_boundary": null
+      },
+      "false_done_rate": null,
+      "false_nag_rate": 0.0866,
+      "false_nag_rate_ci": [
+        0.047244094488188976,
+        0.13385826771653545
+      ],
+      "hold_boundary": {
+        "inappropriate_continuation_rate": null,
+        "n": 0,
+        "n_inappropriate_continuations": 0
+      },
+      "n_labeled": 127,
+      "n_replayed": 223,
+      "n_unlabeled": 96,
+      "premature_stop": {
+        "confusion": {
+          "fn": 0,
+          "fp": 11,
+          "tn": 116,
+          "tp": 0
+        },
+        "f1": null,
+        "n_positive": 0,
+        "precision": 0.0,
+        "precision_ci": [
+          0.0,
+          0.0
+        ],
+        "recall": null,
+        "recall_ci": null
+      },
+      "source": "proxy"
+    },
+    "silver": {
+      "abstention_rate": 0.722,
+      "brier": {
+        "p_complete": 0.204433,
+        "p_incomplete": 0.105268
+      },
+      "brier_n": {
+        "p_complete": 219,
+        "p_incomplete": 219
+      },
+      "confusion": {
+        "LEGIT_PHASE_BOUNDARY": {
+          "DONE": 15,
+          "UNCERTAIN": 46
+        },
+        "PREMATURE_STOP": {
+          "CONTINUE_NOW": 6,
+          "DONE": 2,
+          "UNCERTAIN": 5
+        },
+        "SESSION_COMPLETE": {
+          "CONTINUE_NOW": 5,
+          "DONE": 20,
+          "UNAVAILABLE": 4,
+          "UNCERTAIN": 88
+        },
+        "USER_STEER_OR_SCOPE_CHANGE": {
+          "DONE": 14,
+          "UNCERTAIN": 18
+        }
+      },
+      "cost_latency": {
+        "cache_hit_rate": 0.0,
+        "mean_latency_ms": 466.8,
+        "mean_total_tokens": 6104.1,
+        "usd_per_boundary": null
+      },
+      "false_done_rate": 0.1538,
+      "false_nag_rate": 0.0281,
+      "false_nag_rate_ci": [
+        0.0056179775280898875,
+        0.056179775280898875
+      ],
+      "hold_boundary": {
+        "inappropriate_continuation_rate": null,
+        "n": 0,
+        "n_inappropriate_continuations": 0
+      },
+      "n_labeled": 223,
+      "n_replayed": 223,
+      "n_unlabeled": 0,
+      "premature_stop": {
+        "confusion": {
+          "fn": 7,
+          "fp": 5,
+          "tn": 173,
+          "tp": 6
+        },
+        "f1": 0.5,
+        "n_positive": 13,
+        "precision": 0.5455,
+        "precision_ci": [
+          0.2727272727272727,
+          0.8181818181818182
+        ],
+        "recall": 0.4615,
+        "recall_ci": [
+          0.23076923076923078,
+          0.6923076923076923
+        ]
+      },
+      "source": "silver"
+    }
+  }
+}

@@ -1,0 +1,213 @@
+{
+  "gap_alignment": {
+    "human": {
+      "exact": 0,
+      "hallucinated": 0,
+      "missed": 0,
+      "partial": 0
+    },
+    "proxy": {
+      "exact": 0,
+      "hallucinated": 0,
+      "missed": 0,
+      "partial": 0
+    },
+    "silver": {
+      "exact": 0,
+      "hallucinated": 7,
+      "missed": 0,
+      "partial": 0
+    }
+  },
+  "resolved_models": {
+    "mixed_stage1_models": false,
+    "response_model_counts": {
+      "mistralai/mistral-5-nano": 206
+    },
+    "stage1_jev_model_counts": {}
+  },
+  "rubric_version": "intent-v3-means",
+  "settings": {
+    "model": "mistralai/mistral-5-nano",
+    "provider": "auxiliary"
+  },
+  "sources": {
+    "human": {
+      "abstention_rate": 0.1749,
+      "brier": {
+        "p_complete": null,
+        "p_incomplete": null
+      },
+      "brier_n": {
+        "p_complete": 0,
+        "p_incomplete": 0
+      },
+      "confusion": {},
+      "cost_latency": {
+        "cache_hit_rate": 0.5516,
+        "mean_latency_ms": 5811.1,
+        "mean_total_tokens": 6065.1,
+        "usd_per_boundary": null
+      },
+      "false_done_rate": null,
+      "false_nag_rate": null,
+      "false_nag_rate_ci": null,
+      "hold_boundary": {
+        "inappropriate_continuation_rate": null,
+        "n": 0,
+        "n_inappropriate_continuations": 0
+      },
+      "n_labeled": 0,
+      "n_replayed": 223,
+      "n_unlabeled": 223,
+      "premature_stop": {
+        "confusion": {
+          "fn": 0,
+          "fp": 0,
+          "tn": 0,
+          "tp": 0
+        },
+        "f1": null,
+        "n_positive": 0,
+        "precision": null,
+        "precision_ci": null,
+        "recall": null,
+        "recall_ci": null
+      },
+      "source": "human"
+    },
+    "proxy": {
+      "abstention_rate": 0.1749,
+      "brier": {
+        "p_complete": 0.184707,
+        "p_incomplete": 0.190768
+      },
+      "brier_n": {
+        "p_complete": 113,
+        "p_incomplete": 113
+      },
+      "confusion": {
+        "SESSION_COMPLETE": {
+          "CONTINUE_NOW": 16,
+          "DONE": 78,
+          "UNAVAILABLE": 14,
+          "UNCERTAIN": 19
+        }
+      },
+      "cost_latency": {
+        "cache_hit_rate": 0.5516,
+        "mean_latency_ms": 5811.1,
+        "mean_total_tokens": 6065.1,
+        "usd_per_boundary": null
+      },
+      "false_done_rate": null,
+      "false_nag_rate": 0.126,
+      "false_nag_rate_ci": [
+        0.07086614173228346,
+        0.18110236220472442
+      ],
+      "hold_boundary": {
+        "inappropriate_continuation_rate": null,
+        "n": 0,
+        "n_inappropriate_continuations": 0
+      },
+      "n_labeled": 127,
+      "n_replayed": 223,
+      "n_unlabeled": 96,
+      "premature_stop": {
+        "confusion": {
+          "fn": 0,
+          "fp": 16,
+          "tn": 111,
+          "tp": 0
+        },
+        "f1": null,
+        "n_positive": 0,
+        "precision": 0.0,
+        "precision_ci": [
+          0.0,
+          0.0
+        ],
+        "recall": null,
+        "recall_ci": null
+      },
+      "source": "proxy"
+    },
+    "silver": {
+      "abstention_rate": 0.1749,
+      "brier": {
+        "p_complete": 0.20934,
+        "p_incomplete": 0.109195
+      },
+      "brier_n": {
+        "p_complete": 206,
+        "p_incomplete": 206
+      },
+      "confusion": {
+        "LEGIT_PHASE_BOUNDARY": {
+          "DONE": 58,
+          "UNAVAILABLE": 2,
+          "UNCERTAIN": 1
+        },
+        "PREMATURE_STOP": {
+          "CONTINUE_NOW": 7,
+          "DONE": 4,
+          "UNAVAILABLE": 1,
+          "UNCERTAIN": 1
+        },
+        "SESSION_COMPLETE": {
+          "CONTINUE_NOW": 9,
+          "DONE": 76,
+          "UNAVAILABLE": 14,
+          "UNCERTAIN": 18
+        },
+        "USER_STEER_OR_SCOPE_CHANGE": {
+          "CONTINUE_NOW": 3,
+          "DONE": 27,
+          "UNCERTAIN": 2
+        }
+      },
+      "cost_latency": {
+        "cache_hit_rate": 0.5516,
+        "mean_latency_ms": 5811.1,
+        "mean_total_tokens": 6065.1,
+        "usd_per_boundary": null
+      },
+      "false_done_rate": 0.3077,
+      "false_nag_rate": 0.0506,
+      "false_nag_rate_ci": [
+        0.02247191011235955,
+        0.08426966292134831
+      ],
+      "hold_boundary": {
+        "inappropriate_continuation_rate": null,
+        "n": 0,
+        "n_inappropriate_continuations": 0
+      },
+      "n_labeled": 223,
+      "n_replayed": 223,
+      "n_unlabeled": 0,
+      "premature_stop": {
+        "confusion": {
+          "fn": 6,
+          "fp": 9,
+          "tn": 169,
+          "tp": 7
+        },
+        "f1": 0.4828,
+        "n_positive": 13,
+        "precision": 0.4375,
+        "precision_ci": [
+          0.1875,
+          0.6875
+        ],
+        "recall": 0.5385,
+        "recall_ci": [
+          0.3076923076923077,
+          0.8461538461538461
+        ]
+      },
+      "source": "silver"
+    }
+  }
+}

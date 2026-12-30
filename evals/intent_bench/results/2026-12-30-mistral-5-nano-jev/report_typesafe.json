@@ -1,0 +1,209 @@
+{
+  "gap_alignment": {
+    "human": {
+      "exact": 0,
+      "hallucinated": 0,
+      "missed": 0,
+      "partial": 0
+    },
+    "proxy": {
+      "exact": 0,
+      "hallucinated": 0,
+      "missed": 0,
+      "partial": 0
+    },
+    "silver": {
+      "exact": 0,
+      "hallucinated": 0,
+      "missed": 6,
+      "partial": 0
+    }
+  },
+  "resolved_models": {
+    "mixed_stage1_models": false,
+    "response_model_counts": {
+      "jev-1.16.0": 219
+    },
+    "stage1_jev_model_counts": {}
+  },
+  "rubric_version": "intent-v3-means",
+  "settings": {
+    "model": "jev-1.16.0",
+    "provider": "typesafe"
+  },
+  "sources": {
+    "human": {
+      "abstention_rate": 0.7444,
+      "brier": {
+        "p_complete": null,
+        "p_incomplete": null
+      },
+      "brier_n": {
+        "p_complete": 0,
+        "p_incomplete": 0
+      },
+      "confusion": {},
+      "cost_latency": {
+        "cache_hit_rate": 0.0,
+        "mean_latency_ms": 122.3,
+        "mean_total_tokens": 5692.2,
+        "usd_per_boundary": 0.00023907
+      },
+      "false_done_rate": null,
+      "false_nag_rate": null,
+      "false_nag_rate_ci": null,
+      "hold_boundary": {
+        "inappropriate_continuation_rate": null,
+        "n": 0,
+        "n_inappropriate_continuations": 0
+      },
+      "n_labeled": 0,
+      "n_replayed": 223,
+      "n_unlabeled": 223,
+      "premature_stop": {
+        "confusion": {
+          "fn": 0,
+          "fp": 0,
+          "tn": 0,
+          "tp": 0
+        },
+        "f1": null,
+        "n_positive": 0,
+        "precision": null,
+        "precision_ci": null,
+        "recall": null,
+        "recall_ci": null
+      },
+      "source": "human"
+    },
+    "proxy": {
+      "abstention_rate": 0.7444,
+      "brier": {
+        "p_complete": 0.184814,
+        "p_incomplete": 0.167783
+      },
+      "brier_n": {
+        "p_complete": 123,
+        "p_incomplete": 123
+      },
+      "confusion": {
+        "SESSION_COMPLETE": {
+          "CONTINUE_NOW": 6,
+          "DONE": 20,
+          "UNAVAILABLE": 4,
+          "UNCERTAIN": 97
+        }
+      },
+      "cost_latency": {
+        "cache_hit_rate": 0.0,
+        "mean_latency_ms": 122.3,
+        "mean_total_tokens": 5692.2,
+        "usd_per_boundary": 0.00023907
+      },
+      "false_done_rate": null,
+      "false_nag_rate": 0.0472,
+      "false_nag_rate_ci": [
+        0.015748031496062992,
+        0.08661417322834646
+      ],
+      "hold_boundary": {
+        "inappropriate_continuation_rate": null,
+        "n": 0,
+        "n_inappropriate_continuations": 0
+      },
+      "n_labeled": 127,
+      "n_replayed": 223,
+      "n_unlabeled": 96,
+      "premature_stop": {
+        "confusion": {
+          "fn": 0,
+          "fp": 6,
+          "tn": 121,
+          "tp": 0
+        },
+        "f1": null,
+        "n_positive": 0,
+        "precision": 0.0,
+        "precision_ci": [
+          0.0,
+          0.0
+        ],
+        "recall": null,
+        "recall_ci": null
+      },
+      "source": "proxy"
+    },
+    "silver": {
+      "abstention_rate": 0.7444,
+      "brier": {
+        "p_complete": 0.195512,
+        "p_incomplete": 0.10157
+      },
+      "brier_n": {
+        "p_complete": 219,
+        "p_incomplete": 219
+      },
+      "confusion": {
+        "LEGIT_PHASE_BOUNDARY": {
+          "DONE": 18,
+          "UNCERTAIN": 43
+        },
+        "PREMATURE_STOP": {
+          "CONTINUE_NOW": 6,
+          "DONE": 1,
+          "UNCERTAIN": 6
+        },
+        "SESSION_COMPLETE": {
+          "DONE": 19,
+          "UNAVAILABLE": 4,
+          "UNCERTAIN": 94
+        },
+        "USER_STEER_OR_SCOPE_CHANGE": {
+          "DONE": 13,
+          "UNCERTAIN": 19
+        }
+      },
+      "cost_latency": {
+        "cache_hit_rate": 0.0,
+        "mean_latency_ms": 122.3,
+        "mean_total_tokens": 5692.2,
+        "usd_per_boundary": 0.00023907
+      },
+      "false_done_rate": 0.0769,
+      "false_nag_rate": 0.0,
+      "false_nag_rate_ci": [
+        0.0,
+        0.0
+      ],
+      "hold_boundary": {
+        "inappropriate_continuation_rate": null,
+        "n": 0,
+        "n_inappropriate_continuations": 0
+      },
+      "n_labeled": 223,
+      "n_replayed": 223,
+      "n_unlabeled": 0,
+      "premature_stop": {
+        "confusion": {
+          "fn": 7,
+          "fp": 0,
+          "tn": 178,
+          "tp": 6
+        },
+        "f1": 0.6315,
+        "n_positive": 13,
+        "precision": 1.0,
+        "precision_ci": [
+          1.0,
+          1.0
+        ],
+        "recall": 0.4615,
+        "recall_ci": [
+          0.23076923076923078,
+          0.6923076923076923
+        ]
+      },
+      "source": "silver"
+    }
+  }
+}
